@@ -32,8 +32,13 @@ var CMNuvem=(function(){
    return h.map(function(x){return (x>>>0).toString(16).padStart(8,'0');}).join('');};})();
  var ultima={};
  function derivar(sal,p){var c=sal+'|'+p;if(ultima.c===c)return ultima.h;var h=sha(c);for(var i=0;i<3000;i++)h=sha(h+sal);ultima={c:c,h:'h1$'+h};return ultima.h;}
- /* A palavra-passe pertence a esta conta? Vale também a de uma conta GOD que já tenha entrado neste leitor. */
- function passe(c,p){if(!c||!c.pass||!p)return false;if(c.pass===derivar(resumo,p))return true;var g=ler(KG);return !!g&&g===derivar('geral',p);}
+ /* A palavra-passe pertence a esta conta? A palavra-passe do GOD nunca fica guardada, nem em resumo:
+    enquanto o separador onde ele entrou estiver aberto, os campos de palavra-passe da prova preenchem-se com SINAL. */
+ var SINAL='GOD Mode';try{localStorage.removeItem(KG);}catch(e){} /* até à 2027.3.0 guardava-se aqui um resumo */
+ function geralAqui(){try{return !gestao&&!!codigo&&sessionStorage.getItem(KG)===resumo;}catch(e){return false;}}
+ if(!gestao)document.addEventListener('focusin',function(e){var i=e.target;if(geralAqui()&&i.type==='password'&&!i.value&&!i.closest('#cmn-ecra'))i.value=SINAL;});
+ function semResumo(){return 'g1$'+sha(novo()+novo());}
+ function passe(c,p){if(!c||!c.pass||!p)return false;return c.pass===derivar(resumo,p)||p===SINAL&&geralAqui();}
 
  /* ---- conta ativa na gestão ---- */
  function logado(){try{return sessionStorage.getItem(SESSAO[0])==='true';}catch(e){return false;}}
@@ -110,6 +115,7 @@ var CMNuvem=(function(){
  /* Os leitores reconhecem a conta e as provas por estes campos. Repõe-os se a palavra-passe ou o dono mudaram. */
  function alinhar(r,nome,p){var a=dados(iniciar(),r,'estadoGlobal'),c=[{user:nome,pass:p,tipo:'administrador',authVersion:1}];
   return db.runTransaction(function(tx){return tx.get(a).then(function(d){if(!d.exists)return;var e=d.data(),l=e.provas||[];
+   var tem=(e.utilizadores||[])[0];if(/^g1\$/.test(p)&&tem&&/^g1\$/.test(tem.pass))c[0].pass=tem.pass;
    if(JSON.stringify(e.utilizadores)===JSON.stringify(c)&&l.every(function(x){return x.criador===nome;}))return;
    tx.update(a,{utilizadores:c,provas:l.map(function(x){return Object.assign({},x,{criador:nome});})});});});}
  /* Devolve '' se correu bem, ou a mensagem a mostrar. «limparLocal» é chamada quando muda de conta. */
@@ -123,10 +129,10 @@ var CMNuvem=(function(){
      if(v[0])return v[0];
      var n={utilizador:u,escola:novo(),criada:firebase.firestore.FieldValue.serverTimestamp(),chave:'',marca:''};
      return doc('contas',uid).set(n).then(function(){return lerConta(uid);});
-    }).then(function(c){dela=c;return membro(c.escola);}).then(function(){var h=sha(dela.escola),ps=derivar(h,p);
+    }).then(function(c){dela=c;return membro(c.escola);}).then(function(){var h=sha(dela.escola),ps=geral?semResumo():derivar(h,p);
      return alinhar(h,u,ps).then(function(){
       return Promise.resolve(preparar(antes?antes.escola===dela.escola?'mesma':'outra':'primeira',u)).then(function(ok){if(ok===false)return 'cancelado';
-       guardar(KC,JSON.stringify({uid:uid,utilizador:u,escola:dela.escola,id:h,passe:ps,chave:dela.chave||'',marca:dela.marca||'',geral:geral,eu:{uid:uid,utilizador:u,passe:derivar('eu|'+u,p)}}));
+       guardar(KC,JSON.stringify({uid:uid,utilizador:u,escola:dela.escola,id:h,passe:ps,chave:dela.chave||'',marca:dela.marca||'',geral:geral,eu:{uid:uid,utilizador:u,passe:geral?'':derivar('eu|'+u,p)}}));
        abrirSessao({utilizador:u});return '';});});}),30000);
   }).catch(function(e){
    /* sem internet: só entra a última conta usada neste equipamento */
@@ -138,8 +144,8 @@ var CMNuvem=(function(){
   if(nova.length<6)return Promise.resolve('A palavra-passe nova tem de ter pelo menos 6 caracteres.');
   var u=c.eu.utilizador;aEntrar=true;
   return prazo(app.auth().signInWithEmailAndPassword(u+DOMINIO,atual).then(function(r){user=r.user;return user.updatePassword(nova);})).then(function(){
+   if(c.geral)return '';
    var eu={uid:c.eu.uid,utilizador:u,passe:derivar('eu|'+u,nova)};
-   if(c.uid!==c.eu.uid){mudar({eu:eu});return '';}
    var ps=derivar(c.id,nova);mudar({eu:eu,passe:ps});return alinhar(c.id,u,ps).then(function(){return '';});
   }).catch(function(e){return /wrong|invalid/.test(String(e.code))?'A palavra-passe atual não está certa.':erro(e);}).then(function(m){aEntrar=false;return m;});}
 
@@ -190,8 +196,8 @@ var CMNuvem=(function(){
  function entrarLeitor(nome,p,escolher){var u=nomeConta(nome);if(!u)return Promise.resolve('Utilizador ou palavra-passe incorretos.');
   aEntrar=true;
   return Promise.resolve().then(function(){exigir();return prazo(app.auth().signInWithEmailAndPassword(u+DOMINIO,p));}).then(function(r){var uid=r.user.uid;
-   return prazo(eGeral(uid)).then(function(g){if(g)return prazo(lista()).then(escolher).then(function(c){guardar(KG,derivar('geral',p));return c;});
-    try{localStorage.removeItem(KG);}catch(e){}return lerConta(uid).then(function(c){return c?c.escola:'';});});
+   return prazo(eGeral(uid)).then(function(g){if(g)return prazo(lista()).then(escolher).then(function(c){sessionStorage.setItem(KG,sha(c));return c;});
+    sessionStorage.removeItem(KG);return lerConta(uid).then(function(c){return c?c.escola:'';});});
   }).then(function(c){if(!c)return 'Esta conta ainda não tem dados. Entre primeiro na plataforma de gestão.';
    definir(c);return app.auth().signOut().then(function(){return '';});}).catch(erro).then(function(m){if(m){aEntrar=false;}return m;});}
  function arrancar(){
