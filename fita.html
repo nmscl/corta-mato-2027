@@ -1,0 +1,1442 @@
+<!doctype html><html lang="pt-PT"><head><script id="cm-nuvem">
+var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dcF0Q", "authDomain": "corta-mato-2027.firebaseapp.com", "projectId": "corta-mato-2027", "storageBucket": "corta-mato-2027.firebasestorage.app", "messagingSenderId": "871460608748", "appId": "1:871460608748:web:14700f3bcc4950c436a3c9"}, "endereco": "https://nmscl.github.io/corta-mato-2027/", "gestao": false};
+/* Ligação à base de dados da cópia, igual nas cinco páginas. Cada escola tem um código de 20 caracteres e os dados
+   ficam em escolas/<resumo do código>/dados; as regras estão em firebase/firestore.rules.
+   CM_NUVEM vem de nuvem.json (gerar.py). Sem firebaseConfig a aplicação trabalha só neste equipamento. */
+var CMNuvem=(function(){
+ var CFG=CM_NUVEM.firebaseConfig||{},BASE=CM_NUVEM.endereco||'',K='cortaMatoCopiaEscola',KM='cortaMatoCopiaMembro',ALF='23456789ABCDEFGHJKLMNPQRSTUVWXYZ';
+ var publico=/[?&]partilha=/.test(location.search),gestao=!!CM_NUVEM.gestao,ligada=!!CFG.projectId;
+ var historico=window.history; /* o leitor redefine «history» mais à frente */
+ var codigo='',resumo='',user=null,pronto=false,db=null,espera=2000,aGravar='';
+ function ler(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}
+ function guardar(k,v){try{localStorage.setItem(k,v);}catch(e){}}
+ function limpar(t){t=String(t||'');var m=/[#&?]escola=([^&\s]+)/.exec(t);if(m)t=m[1];t=t.toUpperCase().replace(/[\s-]/g,'');return new RegExp('^['+ALF+']{20}$').test(t)?t:'';}
+ function bonito(c){return c.replace(/(.{5})(?=.)/g,'$1-');}
+ function novo(){return Array.from(crypto.getRandomValues(new Uint8Array(20)),function(b){return ALF[b&31];}).join('');}
+ function sha(t){return crypto.subtle.digest('SHA-256',new TextEncoder().encode(t)).then(function(h){return Array.from(new Uint8Array(h),function(b){return b.toString(16).padStart(2,'0');}).join('');});}
+ function iniciar(){
+  if(!ligada)throw Error('Esta cópia ainda não está ligada a uma base de dados.');
+  if(!firebase.apps.length)firebase.initializeApp(CFG);
+  if(!db){db=firebase.firestore();try{db.settings({experimentalForceLongPolling:true});}catch(e){}}
+  return db;
+ }
+ function pronta(){return publico?ligada&&typeof firebase!=='undefined':pronto;}
+ function base(){if(!pronta())throw Error(ligada?'A ligar à base de dados…':'Esta cópia ainda não está ligada a uma base de dados.');return iniciar();}
+ function ref(b,id){var m=/^resultadosPublicos_([a-f0-9]{64})$/.exec(id);return m?b.collection('publicos').doc(m[1]):b.collection('escolas').doc(resumo).collection('dados').doc(id);}
+ function membro(c){return firebase.firestore().collection('membros').doc(user.uid).set({escola:c});}
+ function acabou(){if(pronto)return;pronto=true;espera=2000;window.dispatchEvent(new Event('cm-nuvem-pronta'));}
+ function repetir(e){if(e)console.warn('Ligação à base de dados:',e.code||e.message);setTimeout(ligar,espera);espera=Math.min(30000,espera*2);}
+ /* Já se ligou antes com este código: abre logo (mesmo sem internet) e confirma em segundo plano. */
+ function associar(){
+  if(!user||!codigo||!resumo)return;
+  var marca=user.uid+'|'+codigo;if(aGravar===marca)return;aGravar=marca;
+  if(ler(KM)===marca)acabou();
+  membro(codigo).then(function(){guardar(KM,marca);acabou();}).catch(function(e){aGravar='';if(!pronto)repetir(e);});
+ }
+ var aOuvir=false;
+ function ligar(){
+  if(!ligada||publico||typeof firebase==='undefined'||!firebase.auth)return;
+  try{iniciar();}catch(e){repetir(e);return;}
+  if(!aOuvir){aOuvir=true;firebase.auth().onAuthStateChanged(function(u){user=u;if(u)associar();else entrar();});}
+  else if(!user)entrar();else associar();
+ }
+ function entrar(){firebase.auth().signInAnonymously().catch(repetir);}
+ function definir(c){codigo=c;guardar(K,c);return sha(c).then(function(h){resumo=h;});}
+ /* Passa este equipamento para a escola do código. Só aceita um código que já tenha dados. */
+ function usar(t){
+  var c=limpar(t),antes=codigo;if(!c)return Promise.resolve('O código tem 20 letras e números. Confirme e tente outra vez.');
+  if(!ligada)return Promise.resolve('Esta cópia ainda não está ligada a uma base de dados.');
+  if(!user)return Promise.resolve('Sem ligação à base de dados. Confirme a internet e tente outra vez.');
+  if(c===antes&&pronto)return Promise.resolve('Este equipamento já usa esse código.');
+  var prazo=new Promise(function(_,n){setTimeout(function(){n(Error('tempo'));},15000);});
+  return Promise.race([prazo,membro(c).then(function(){return sha(c);}).then(function(h){return firebase.firestore().collection('escolas').doc(h).collection('dados').doc('estadoGlobal').get({source:'server'});})]).then(function(d){
+   if(!d.exists){if(antes)membro(antes);return 'Não há nenhuma escola com esse código. Confirme-o no computador da gestão, em Menu, Código da escola.';}
+   guardar(KM,user.uid+'|'+c);return definir(c).then(function(){return '';});
+  }).catch(function(){if(antes)membro(antes);return 'Não foi possível confirmar o código. Verifique a internet e tente outra vez.';});
+ }
+ function link(caminho){var u=new URL(caminho,BASE||location.href);if(codigo&&ligada)u.hash='escola='+bonito(codigo);return u.href;}
+ function online(){return !!(BASE&&ligada)||(/^https?:$/.test(location.protocol)&&location.hostname!=='appassets.androidplatform.net');}
+ function enderecoPublico(){return BASE&&ligada?BASE:location.href;}
+
+ /* Leitores e quadro sem código: pede-o uma vez. */
+ function pedir(){
+  if(document.getElementById('cmn-ecra'))return;
+  var d=document.createElement('div');d.id='cmn-ecra';d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','cmn-t');
+  d.innerHTML='<form><h2 id="cmn-t">Código da escola</h2><p>Leia o código QR no computador da gestão, ou escreva aqui o código. Está em <strong>Menu, Código da escola</strong>.</p><label for="cmn-c">Código</label><input id="cmn-c" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="XXXXX-XXXXX-XXXXX-XXXXX" required><p class="cmn-erro" role="alert"></p><button type="submit">Continuar</button></form>';
+  document.body.appendChild(d);var f=d.firstChild,er=d.querySelector('.cmn-erro'),b=d.querySelector('button');
+  f.onsubmit=function(e){e.preventDefault();b.disabled=true;er.textContent='A confirmar…';usar(d.querySelector('input').value).then(function(m){b.disabled=false;er.textContent=m;if(!m)location.reload();});};
+  d.querySelector('input').focus();
+ }
+ function arrancar(){
+  if(publico||!ligada)return;
+  var doLink=/[#&]escola=/.test(location.hash)?limpar(location.hash):'';if(/[#&]escola=/.test(location.hash))historico.replaceState(null,'',location.pathname+location.search);
+  codigo=limpar(ler(K));
+  if(!gestao&&doLink&&doLink!==codigo&&(!codigo||confirm('Este link é de outra escola. Quer mudar este equipamento para essa escola? Confirme antes que não há leituras por enviar.')))codigo=doLink;
+  if(!codigo&&gestao)codigo=novo();
+  ligar();
+  if(codigo)definir(codigo).then(associar);else if(document.body)pedir();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',arrancar,{once:true});else arrancar();
+ window.addEventListener('online',function(){if(!pronto)ligar();});
+ return {config:CFG,iniciar:iniciar,pronta:pronta,base:base,ref:ref,dono:function(){return resumo;},usar:usar,link:link,online:online,enderecoPublico:enderecoPublico,ligada:ligada,publico:publico,codigo:function(){return codigo?bonito(codigo):'';}};
+})();
+</script><style id="cm-nuvem-estilo">#cmn-ecra{position:fixed;inset:0;z-index:2147483000;background:#0f1c2e;display:flex;overflow:auto;padding:24px 16px;color:#16202e;font:16px/1.5 'Figtree','Segoe UI',Roboto,Arial,sans-serif}
+#cmn-ecra form{background:#fff;border-radius:16px;padding:26px;margin:auto;width:100%;max-width:440px;box-sizing:border-box}
+#cmn-ecra h2{font-size:24px;font-weight:800;margin:0 0 8px;color:#16202e}#cmn-ecra p{margin:0 0 14px;color:#33404f}
+#cmn-ecra label{display:block;font-weight:700;margin-bottom:6px;color:#16202e}
+#cmn-ecra input{display:block;width:100%;box-sizing:border-box;min-height:48px;border:1px solid #9fb0bf;border-radius:8px;padding:0 12px;font:16px ui-monospace,Menlo,Consolas,monospace;text-transform:uppercase;background:#fff;color:#16202e}
+#cmn-ecra input::placeholder{color:#5b6878}#cmn-ecra .cmn-erro{color:#a93313;font-weight:700;min-height:1.5em;margin:8px 0}
+#cmn-ecra button{min-height:48px;width:100%;border:0;border-radius:9px;background:#0f7a43;color:#fff;font:700 16px 'Figtree','Segoe UI',Arial,sans-serif;cursor:pointer}#cmn-ecra button:disabled{opacity:.6}
+#cmn-ecra :focus-visible{outline:3px solid #1d5fd1;outline-offset:2px}
+@media print{#cmn-ecra{display:none!important}}
+</style><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12' fill='%231d5fd1'/%3E%3Cpath d='M7 19V5m0 1c4-3 7 3 11 0v8c-4 3-7-3-11 0' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><script id="cm-tema">
+/* Tema claro/escuro comum a todas as páginas. "auto" segue o sistema; a escolha fica neste dispositivo. */
+window.CMTema=(()=>{
+ const K='cmCopiaTema',ORDEM=['auto','claro','escuro'],mq=matchMedia('(prefers-color-scheme: dark)');
+ const NOMES={auto:'Automático',claro:'Claro',escuro:'Escuro'};
+ const ICONES={
+  auto:'<circle cx="12" cy="12" r="9"/><path d="M12 3a9 9 0 0 1 0 18z" fill="currentColor" stroke="none"/>',
+  claro:'<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>',
+  escuro:'<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>'
+ };
+ function pref(){try{const v=localStorage.getItem(K);return ORDEM.includes(v)?v:'auto';}catch(e){return 'auto';}}
+ function atual(){const p=pref();return p==='auto'?(mq.matches?'escuro':'claro'):p;}
+ function aplicar(){
+  const p=pref(),t=atual(),h=document.documentElement;
+  h.dataset.tema=t;h.dataset.temaPref=p;h.style.colorScheme=t==='escuro'?'dark':'light';
+  document.querySelectorAll('[data-cm-tema-btn]').forEach(desenhar);
+ }
+ function desenhar(b){
+  const p=pref(),txt='Tema: '+NOMES[p]+(p==='auto'?' (segue o sistema, agora '+(atual()==='escuro'?'escuro':'claro')+')':'')+'. Toque para mudar.';
+  b.innerHTML='<svg viewBox="0 0 24 24" class="cm-tema-ico" aria-hidden="true" focusable="false">'+ICONES[p]+'</svg><span class="cm-tema-rot">'+NOMES[p]+'</span>';
+  b.title=txt;b.setAttribute('aria-label',txt);
+ }
+ function definir(p){try{localStorage.setItem(K,p);}catch(e){}aplicar();}
+ function ciclar(){definir(ORDEM[(ORDEM.indexOf(pref())+1)%ORDEM.length]);}
+ // Cria o botão de tema dentro de "host" (uma vez por página).
+ function botao(host,classes,antes){
+  if(!host||document.querySelector('[data-cm-tema-btn]'))return null;
+  const b=document.createElement('button');b.type='button';b.className=classes||'';b.dataset.cmTemaBtn='';
+  b.addEventListener('click',ciclar);desenhar(b);
+  if(antes&&antes.parentNode===host)host.insertBefore(b,antes);else host.append(b);
+  return b;
+ }
+ aplicar();
+ if(mq.addEventListener)mq.addEventListener('change',aplicar);else if(mq.addListener)mq.addListener(aplicar);
+ addEventListener('storage',e=>{if(e.key===K)aplicar();});
+ return {pref,atual,definir,ciclar,botao,aplicar};
+})();
+/* O administrador acede a todas as provas, tal como na gestão: a password dele vale nos leitores e no quadro. */
+window.cmAdminComPassword=(estado,password)=>!!password&&(estado?.utilizadores||[]).some(c=>(c.tipo==='administrador'||(c.user==='admin'&&!c.tipo))&&c.pass===password);
+/* O número entre parênteses é o ano de escolaridade equivalente: «1(10)» é o 1.º ano de um curso profissional, ou seja, o 10.º ano. */
+window.cmAnoEquivalente=ano=>{const m=String(ano??'').match(/\(\s*(\d{1,2})\s*[^)]*\)/),n=m?Number(m[1]):NaN;return n>=1&&n<=12?n:null;};
+/* O prazo das autorizações vale até ao fim do dia escolhido, na hora deste aparelho. */
+window.cmPrazoConsentimentosTerminado=(prova,agora=new Date())=>{const m=String(prova?.prazoConsentimentos||'').match(/^(\d{4})-(\d{2})-(\d{2})$/);return !!m&&agora>=new Date(+m[1],+m[2]-1,+m[3]+1);};
+/* Avisos que ficam visíveis até serem resolvidos ou fechados. */
+window.CMAvisos=(()=>{
+ function mostrar(id,texto){
+  let b=document.getElementById(id);
+  if(!texto){b?.remove();return;}
+  if(!b){b=document.createElement('div');b.id=id;b.className='cm-aviso-fixo';b.setAttribute('role','alert');const s=document.createElement('span'),x=document.createElement('button');x.type='button';x.textContent='Fechar';x.addEventListener('click',()=>b.remove());b.append(s,x);document.body.append(b);}
+  b.firstChild.textContent=texto;
+ }
+ return {mostrar};
+})();
+/* Os tempos da prova usam o relógio de cada aparelho: avisa quando está desacertado. */
+window.CMRelogio=(()=>{
+ function avisar(seg){CMAvisos.mostrar('cm-aviso-relogio','A hora deste aparelho está cerca de '+Math.abs(seg)+' s '+(seg>0?'adiantada':'atrasada')+'. Os tempos da prova usam esta hora: ative a data e hora automáticas antes de dar partidas ou ler chegadas.');}
+ async function verificar(){
+  if(!/^https?:$/.test(location.protocol))return null;
+  try{
+   const t0=Date.now(),r=await fetch(location.href,{method:'HEAD',cache:'no-store'}),t1=Date.now(),servidor=Date.parse(r.headers.get('date')||'');
+   if(!servidor)return null;
+   const seg=Math.round(((t0+t1)/2-servidor)/1000);
+   if(Math.abs(seg)>5)avisar(seg);
+   return seg;
+  }catch(e){return null;}
+ }
+ return {verificar,avisar};
+})();
+</script>
+
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-capable" content="yes"><meta name="apple-mobile-web-app-status-bar-style" content="black-translucent"><meta name="theme-color" content="#087f5b"><title>Fita · Corta-Mato</title>
+<style>
+:root{color-scheme:dark;--mint:#75f0c5;--muted:#9bb0cf;--line:rgba(255,255,255,.14)}*{box-sizing:border-box}[hidden]{display:none!important}body{margin:0;background:#091022;color:#f4f7ff;font:16px system-ui,-apple-system,sans-serif}main{max-width:650px;margin:auto;padding:22px 16px calc(85px + env(safe-area-inset-bottom))}header{display:flex;justify-content:space-between;align-items:center;gap:12px;margin-bottom:18px}h1{margin:0;font-size:30px}header p{margin:5px 0 0;color:var(--muted);font-size:13px}.panel{padding:20px;border:1px solid var(--line);border-radius:18px;background:#131d36;margin:0 0 16px}label{display:block;margin:12px 0 8px;color:var(--muted);font-size:14px}input,select{width:100%;min-height:48px;padding:12px;border:1px solid var(--line);border-radius:10px;background:#0b1224;color:#f4f7ff;font:inherit}button{min-height:50px;padding:12px 17px;border:1px solid var(--line);border-radius:12px;background:#1c2945;color:#f4f7ff;font:700 16px system-ui;cursor:pointer}button:disabled{opacity:.45;cursor:default}.primary{background:var(--mint);color:#09271e;border:0}.danger{background:#d52e49;color:white;border:0}.enter{width:100%;margin-top:16px}.status{color:var(--muted);font-size:13px;line-height:1.6;margin:12px 0}.error{color:#fda4af}.success{color:var(--mint)}#fita-pendentes{margin:0 0 14px;color:var(--muted);font-size:14px}dl{margin:0}dt{color:var(--muted);font-size:14px;margin:0 0 6px}dd{margin:0;overflow-wrap:anywhere}.dorsal{font-size:clamp(64px,18vw,110px);font-weight:900;line-height:1.1;letter-spacing:-3px}.fields{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr);gap:18px;margin-top:24px}.escalao{font-size:24px;font-weight:750}.fitas{font-size:32px;font-weight:800;color:var(--mint)}.actions{display:flex;gap:12px;margin-top:26px}.actions button{min-height:74px;font-size:23px}.actions .primary{flex:1}.actions .danger{width:90px;font-size:32px}#fita-vazio{padding:42px 20px;text-align:center;color:var(--muted);line-height:1.6}#fita-feedback{min-height:24px;line-height:1.5;font-size:15px}footer{position:fixed;left:0;right:0;bottom:0;padding:12px 16px calc(12px + env(safe-area-inset-bottom));background:#091022;border-top:1px solid var(--line);text-align:center;color:var(--muted);font-size:12px;line-height:1.5}footer strong{color:var(--mint)}@media(max-width:400px){.panel{padding:16px}.fields{grid-template-columns:minmax(0,1fr)}.actions button{font-size:20px}.actions .danger{width:76px}.escalao{font-size:22px}}
+</style><script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-app-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-firestore-compat.js"></script><script src="https://www.gstatic.com/firebasejs/10.8.0/firebase-auth-compat.js"></script>
+<script>
+const CMFita=(()=>{
+ function numero(valor){const n=Number(valor || 0);return Number.isSafeInteger(n)&&n>=0?n:0;}
+ function chave(prova,r){
+  const texto=JSON.stringify([String(r.escalaoId || ''),String(r.dorsal || ''),String(r.processo || ''),Number(r.chegadaMs)||0,Number(prova.escaloesConfig?.[r.escalaoId]?.reinicioMs)||0]);let a=2166136261,b=2246822519;
+  for(let i=0;i<texto.length;i++){a=Math.imul(a^texto.charCodeAt(i),16777619);b=Math.imul(b^texto.charCodeAt(i),3266489917);}return (a>>>0).toString(16)+'-'+(b>>>0).toString(16);
+ }
+ function fitas(prova,r){return numero(prova.escaloesConfig?.[r.escalaoId]?.fitas);}
+ function participante(prova,r){return (prova.participantes || []).find(a=>String(a.dorsal)===String(r.dorsal) && (r.processo==null || String(a.processo)===String(r.processo)));}
+ function pendentes(prova){
+  if(!prova || prova.deleted)return [];
+  return (prova.resultados || []).filter(r=>!r.desistencia && !r.desqualificado && !['validado','desclassificado'].includes(r.fita?.estado) && !r.voluntario && !participante(prova,r)?.voluntario)
+   .slice().sort((a,b)=>(Number(a.chegadaMs)||0)-(Number(b.chegadaMs)||0)).map(r=>({id:chave(prova,r),dorsal:String(r.dorsal || ''),escalao:String(prova.escaloesConfig?.[r.escalaoId]?.nome || r.escalaoNome || r.escalaoId || ''),fitas:fitas(prova,r),revisao:Number(r.fita?.revisao)||0}));
+ }
+ function decidir(prova,id,acao,opcoes={}){
+  if(!prova || prova.deleted)throw Error('A prova já não está disponível.');
+  const r=(prova.resultados || []).find(item=>chave(prova,item)===id);if(!r)throw Error('A chegada já não está disponível. A prova pode ter sido reiniciada.');
+  if(!['validar','desclassificar','repor'].includes(acao))throw Error('Ação inválida.');
+  const revisao=Number(r.fita?.revisao)||0;
+  if(opcoes.operacao && r.fita?.operacao===opcoes.operacao || opcoes.esperada!=null && Number(opcoes.esperada)!==revisao)return {changed:false,resultado:r};
+  if(opcoes.origem==='fita'){
+   if(r.desistencia || r.desqualificado || r.voluntario || participante(prova,r)?.voluntario || ['validado','desclassificado'].includes(r.fita?.estado))return {changed:false,resultado:r};
+   if(acao==='desclassificar' && !fitas(prova,r))throw Error('Este escalão não tem fitas associadas. Só pode validar a chegada.');
+  }
+  if(acao==='repor' && !r.desqualificado)return {changed:false,resultado:r};
+  r.desqualificado=acao==='desclassificar';r.fita={estado:r.desqualificado?'desclassificado':'validado',origem:opcoes.origem||'gestao',revisao:revisao+1,operacao:opcoes.operacao || globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2)};
+  return {changed:true,resultado:r};
+ }
+ function mesclar(estado,fonte){
+  if(!estado || !fonte)return estado;const porId=new Map((fonte.provas || []).map(p=>[p.id,p]));
+  for(const prova of estado.provas || []){
+   const outra=porId.get(prova.id);if(!outra || prova.deleted || outra.deleted)continue;
+   for(const [esc,cfg] of Object.entries(outra.escaloesConfig || {}))if(Number(cfg.reinicioMs || 0)>Number(prova.escaloesConfig?.[esc]?.reinicioMs || 0)){
+    prova.escaloesConfig=prova.escaloesConfig || {};prova.escaloesConfig[esc]={...cfg};prova.resultados=[...(prova.resultados || []).filter(r=>r.escalaoId!==esc),...(outra.resultados || []).filter(r=>r.escalaoId===esc)];
+   }
+   const resultados=new Map((outra.resultados || []).map(r=>[chave(outra,r),r]));
+   for(const r of prova.resultados || []){
+    const remoto=resultados.get(chave(prova,r));if(!remoto)continue;const a=Number(r.fita?.revisao)||0,b=Number(remoto.fita?.revisao)||0;
+    if(remoto.fita && b>=a){r.fita={...remoto.fita};r.desqualificado=remoto.desqualificado===true;}
+    else if(!r.fita && remoto.desqualificado)r.desqualificado=true;
+   }
+  }return estado;
+ }
+ return {numero,chave,fitas,pendentes,decidir,mesclar};
+})();
+function textoApuramentoCLDE(aluno,prova){
+ const inscrito=(prova?.participantes || []).find(a=>String(a.dorsal)===String(aluno.dorsal) && (aluno.processo==null || String(a.processo)===String(aluno.processo)));
+ const genero=String(inscrito?.genero || aluno.genero || (/(_F$)|feminin|\bfem\b/i.test(String(aluno.escalaoId)+' '+String(aluno.escalaoNome))?'F':'M')).trim().toUpperCase();
+ return genero.startsWith('F')?'Aluna apurada para o Corta-Mato CLDE Porto':'Aluno apurado para o Corta-Mato CLDE Porto';
+}
+
+</script><script>
+const CMPartilhaResultados=(()=>{
+ const tarefas=new Map();
+ const idValido=id=>/^[a-f0-9]{64}$/.test(String(id || ''));
+ function novoId(){if(!globalThis.crypto?.getRandomValues)throw Error('O navegador não permite criar um link seguro.');return Array.from(crypto.getRandomValues(new Uint8Array(32)),b=>b.toString(16).padStart(2,'0')).join('');}
+ function referencia(db,id){if(!idValido(id))throw Error('Link de resultados inválido.');return CMNuvem.ref(db,'resultadosPublicos_'+id);}
+ function campos(obj,nomes){const out={};for(const nome of nomes)if(obj?.[nome]!=null && ['string','number','boolean'].includes(typeof obj[nome]))out[nome]=obj[nome];return out;}
+ function projetar(prova){
+  const alunos=prova.participantes || [],voluntarios=alunos.filter(a=>a.voluntario),porDorsal=new Map(alunos.map((a,i)=>[String(a.dorsal),{a,i}]));
+  const out=campos(prova,['id','nome','nomeEscola','tituloDorsal','anoLetivo','dataProva']);
+  out.escaloesConfig=Object.fromEntries(Object.entries(prova.escaloesConfig || {}).map(([id,cfg])=>[id,campos(cfg,['nome','ativo','voltas','distanciaMetros','horaArranqueMs','horaFimMs','reinicioMs','revisaoPista','anoMin','anoMax'])]));
+  // Process numbers become local join keys. Unclassified pupils contribute only
+  // category/count data; the public document contains no account or consent data.
+  out.participantes=alunos.flatMap((a,i)=>a.voluntario?[]:[{...campos(a,['dorsal','ano','turma','escalaoId','genero','ativo','alf','nee','limitacoesFuncionais']),processo:'p'+i}]);
+  out.resultados=(prova.resultados || []).flatMap((r,i)=>{
+   const candidato=porDorsal.get(String(r.dorsal)),matched=candidato && (r.processo==null || String(candidato.a.processo)===String(r.processo))?candidato:null;
+   if(r.voluntario || matched?.a.voluntario || voluntarios.some(a=>String(a.processo)===String(r.processo) && (a.processo && a.processo!=='N/A' || a.nome===r.nome)))return [];
+   const a=matched?.a || {},row=campos(r,['dorsal','nome','ano','turma','escalaoId','escalaoNome','tempoProvaMs','desistencia','desqualificado','genero','alf']);
+   row.processo=matched?'p'+matched.i:'r'+i;row.nome=String(r.nome || a.nome || '');row.ano=r.ano || a.ano || '';row.turma=r.turma || a.turma || '';row.genero=a.genero || r.genero || (String(r.escalaoId).endsWith('_F')?'F':'M');row.alf=matched?(a.alf===true || a.limitacoesFuncionais===true):(r.alf===true || r.limitacoesFuncionais===true);
+   return [row];
+  });
+  return out;
+ }
+ function ativa(prova){return !!(prova && !prova.deleted && prova.partilhaResultados?.ativo && idValido(prova.partilhaResultados.id));}
+ async function executar(db,tarefa){
+  if(tarefa.executando)return tarefa.promessa;
+  tarefa.executando=true;
+  tarefa.promessa=(async()=>{
+   try{
+    while(tarefa.assinatura!==tarefa.desejado){
+     const esperado=tarefa.desejado,publica=referencia(db,tarefa.id),global=CMNuvem.ref(db,'estadoGlobal');
+     await db.runTransaction(async tx=>{
+      const [estado,documento]=await Promise.all([tx.get(global),tx.get(publica)]);
+      // Only creation can create a public document. Missing or revoked documents
+      // are never recreated by an old device or a restored backup.
+      if(!documento.exists || documento.data().ativo!==true)return;
+      const data=documento.data(),prova=(estado.exists?estado.data().provas || []:[]).find(p=>ativa(p) && p.partilhaResultados.id===tarefa.id);
+      if(!prova){tx.set(publica,{dono:CMNuvem.dono(),id:tarefa.id,ativo:false,provaId:data.provaId || '',eliminadoEm:Date.now()});return;}
+      const visivel=projetar(prova);if(data.provaId===String(prova.id) && JSON.stringify(data.prova)===JSON.stringify(visivel))return;
+      tx.set(publica,{dono:CMNuvem.dono(),id:tarefa.id,ativo:true,provaId:String(prova.id),prova:visivel,criadoEm:data.criadoEm || Date.now(),atualizadoEm:Date.now()});
+     });
+     tarefa.assinatura=esperado;tarefa.atraso=1000;
+    }
+   }catch(error){
+    tarefa.erro=error.message || String(error);clearTimeout(tarefa.timer);tarefa.timer=setTimeout(()=>{tarefa.timer=null;executar(db,tarefa);},tarefa.atraso || 1000);tarefa.atraso=Math.min(30000,(tarefa.atraso || 1000)*2);
+   }finally{tarefa.executando=false;}
+  })();return tarefa.promessa;
+ }
+ function sincronizar(db,estado){
+  if(!db?.runTransaction || !Array.isArray(estado?.provas))return Promise.resolve();
+  const ativos=new Set();
+  for(const prova of estado.provas)if(ativa(prova)){
+   const id=prova.partilhaResultados.id;ativos.add(id);
+   let tarefa=tarefas.get(id);if(!tarefa){tarefa={id,assinatura:undefined,desejado:null,executando:false,timer:null};tarefas.set(id,tarefa);}
+   tarefa.desejado=JSON.stringify(projetar(prova));
+  }
+  const trabalhos=[];
+  for(const tarefa of tarefas.values()){
+   if(!ativos.has(tarefa.id))tarefa.desejado=null;
+   if(tarefa.assinatura!==tarefa.desejado && tarefa.timer==null)trabalhos.push(executar(db,tarefa));
+  }
+  return Promise.all(trabalhos);
+ }
+ return {idValido,novoId,referencia,projetar,ativa,sincronizar};
+})();
+
+</script><script>
+function escutarDadosAutomaticosCM(referencia,receber,falhar){
+    let desligar=null,ativo=false,parado=false,epoca=0,geracao=0,erroTimer=null,atraso=1000,leitura=null,ultimoPedido=0,ultimoServidor=Date.now();
+    function entregar(snapshot){
+        if(parado)return;
+        geracao++;
+        if(!snapshot.metadata?.fromCache)ultimoServidor=Date.now();
+        receber(snapshot);
+        if(snapshot.exists && !snapshot.metadata?.fromCache && !snapshot.metadata?.hasPendingWrites && typeof CMPartilhaResultados!=='undefined' && typeof firebase!=='undefined'){
+            const estado=snapshot.data();if(Array.isArray(estado?.provas))CMPartilhaResultados.sincronizar(CMNuvem.base(),estado);
+        }
+    }
+    function ligar(){
+        if(parado || ativo)return;
+        clearTimeout(erroTimer);erroTimer=null;
+        if(desligar)desligar();
+        const atual=++epoca;ativo=true;
+        try{
+            desligar=referencia.onSnapshot({includeMetadataChanges:true},snapshot=>{
+                if(parado || atual!==epoca)return;
+                atraso=1000;entregar(snapshot);
+            },error=>{
+                if(parado || atual!==epoca)return;
+                ativo=false;falhar?.(error);
+                if(error.code!=='permission-denied'){
+                    erroTimer=setTimeout(()=>{erroTimer=null;if(!document.hidden)ligar();},atraso);
+                    atraso=Math.min(30000,atraso*2);
+                }
+            });
+        }catch(error){ativo=false;falhar?.(error);erroTimer=setTimeout(ligar,atraso);atraso=Math.min(30000,atraso*2);}
+    }
+    function revalidar(forcar=false){
+        if(parado || document.hidden || navigator.onLine===false)return Promise.resolve();
+        ligar();
+        const agora=Date.now();
+        if(leitura || agora-ultimoPedido<1500 || (!forcar && agora-ultimoServidor<60000))return leitura || Promise.resolve();
+        ultimoPedido=agora;const inicio=geracao;
+        leitura=Promise.resolve().then(()=>referencia.get({source:'server'})).then(snapshot=>{
+            // Um get iniciado antes de uma atualização nunca deve sobrepor-se a ela.
+            if(!parado && geracao===inicio)entregar(snapshot);
+        }).catch(error=>{if(!parado)falhar?.(error);}).finally(()=>{leitura=null;});
+        return leitura;
+    }
+    const retomar=()=>revalidar(true),visivel=()=>{if(!document.hidden)retomar();};
+    window.addEventListener('online',retomar);window.addEventListener('focus',retomar);window.addEventListener('pageshow',retomar);
+    document.addEventListener('visibilitychange',visivel);
+    const intervalo=setInterval(()=>revalidar(),60000);
+    ligar();
+    return {revalidar:retomar,parar(){parado=true;epoca++;ativo=false;clearTimeout(erroTimer);clearInterval(intervalo);desligar?.();window.removeEventListener('online',retomar);window.removeEventListener('focus',retomar);window.removeEventListener('pageshow',retomar);document.removeEventListener('visibilitychange',visivel);}};
+}
+
+</script><style id="cm-visual-design">
+/* Visual · interface. Os documentos impressos mantêm as suas dimensões e desenhos. */
+@media screen {
+ :root{color-scheme:light;--visual-ink:#263759;--visual-muted:#75829b;--visual-bg:#f4f6fc;--visual-green:#5b4df5;--visual-soft:#efedff;--visual-line:#dfe4f2;--visual-radius:16px;--font-sans:'Segoe UI',Arial,sans-serif;--font-heading:'Segoe UI',Arial,sans-serif;--font-mono:Consolas,monospace;--brand-primary:#263759;--brand-accent:#5b4df5;--brand-accent-hover:#056749;--brand-accent-light:#efedff;--bg-body:#f4f6fc;--surface:#fff;--surface-muted:#f6f7fc;--border:#dfe4f2;--border-light:#e9efec;--text-heading:#263759;--text-body:#465b7a;--text-muted:#75829b;--success:#5b4df5;--success-light:#efedff;--success-border:#a9d7bd;--danger:#b63843;--danger-light:#fff0f1;--danger-border:#efc0c6;--warning:#8c5a08;--warning-light:#fff6e1;--warning-border:#eed9a3;--info:#17668c;--info-light:#eaf4fa;--radius-sm:9px;--radius-md:14px;--radius-lg:18px;--shadow-sm:0 2px 8px #173b4006;--shadow-md:0 8px 24px #173b4009;--shadow-lg:0 20px 60px #173b4018;--mint:#5b4df5;--muted:#75829b;--line:#dfe4f2}
+ html{scroll-padding-top:120px;scroll-behavior:smooth}
+ body.cm-visual{--text:#263759;--text-subtle:#75829b;--bg:#f4f6fc;--panel:#fff;--panel-deep:#f5f6fc;--purple:#476a95;--gold:#966c12;--line-strong:#b8cfc0;--surface-subtle:#f5f6fc;--surface-hover:#eef6f0;--brand-gradient:linear-gradient(135deg,#5b4df5,#116f55);--success-gradient:linear-gradient(135deg,#5b4df5,#116f55)}
+ body.cm-visual{background:var(--visual-bg)!important;background-image:none!important;color:var(--visual-ink)!important;font-family:var(--font-sans)!important;-webkit-user-select:text!important;user-select:text!important;line-height:1.55}
+ body.cm-visual :is(button,input,select,textarea){font-family:var(--font-sans)}
+ body.cm-visual :is(button,a,label,input,select,textarea,summary){-webkit-tap-highlight-color:transparent}
+ body.cm-visual :is(button,.btn,summary,a,input,select,textarea):focus-visible{outline:3px solid #149a72!important;outline-offset:3px;box-shadow:none!important}
+ body.cm-visual [hidden]{display:none!important}
+ body.cm-visual :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]):not([type=range]){color:var(--visual-ink)!important;background:#fff!important;border:1px solid #ccdcd3!important;border-radius:9px!important;min-height:44px;font-size:14px;box-shadow:none!important;max-width:100%}
+ body.cm-visual :is(input,textarea)::placeholder{color:#728783!important;opacity:1}
+ body.cm-visual :is(input[type=checkbox],input[type=radio]){accent-color:var(--visual-green)!important;min-width:17px;min-height:17px;cursor:pointer}
+ body.cm-visual input[type=color]{background:#fff!important;border:1px solid #ccdcd3!important;border-radius:8px;padding:4px}
+ body.cm-visual :is(button,.btn,.photo-button,.photo):not(.tab-btn):not(.visual-icon-button){border-radius:9px!important;box-shadow:none!important;text-shadow:none!important;transition:background .14s,border-color .14s,box-shadow .14s;transform:none!important;font-weight:600;letter-spacing:0!important;line-height:1.4}
+ body.cm-visual .btn{min-height:42px;height:auto!important;white-space:normal;display:inline-flex;align-items:center;justify-content:center;gap:7px;padding:10px 15px!important;font-size:13px}
+ body.cm-visual :is(.btn-secondary,.btn-outline){background:#fff!important;color:var(--visual-ink)!important;border:1px solid #d7deee!important}
+ body.cm-visual :is(.btn-primary,.btn-success,button.primary,.btn-info){background:var(--visual-green)!important;color:#fff!important;border:1px solid var(--visual-green)!important}
+ body.cm-visual :is(.btn-danger,button.danger){background:#fff0f1!important;color:#a52c38!important;border:1px solid #efc0c6!important}
+ body.cm-visual .btn-warning{color:#825209!important;background:#fff6e1!important;border:1px solid #eed9a3!important}
+ body.cm-visual :is(.btn,button.primary):not(:disabled):hover{filter:brightness(.96)}
+ body.cm-visual :is(button,.btn):disabled{opacity:.48!important;cursor:not-allowed!important;filter:none}
+ body.cm-visual :is(h1,h2,h3,h4,h5){font-family:var(--font-heading);text-shadow:none!important;letter-spacing:-.025em}
+ body.cm-visual :is(summary){font-size:14px;font-weight:650;color:var(--visual-ink);min-height:44px;padding:11px 0;cursor:pointer}
+ body.cm-visual details>summary::marker{color:var(--visual-green)}
+ .visual-brand-mark{width:38px;height:38px;border-radius:12px;background:#5b4df5;display:grid;place-items:center;color:#fff;flex:none}
+ .visual-brand-mark svg{width:24px;height:24px;stroke:currentColor;fill:none;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
+ .visual-kicker{font-size:11px;letter-spacing:.14em!important;text-transform:uppercase;font-weight:750;color:var(--visual-green)}
+ .visual-skip{position:fixed;top:-100px;left:16px;z-index:200000;background:#263759;color:#fff;padding:12px 18px;border-radius:8px}
+ .visual-skip:focus{top:12px}
+ .visual-password-wrap{position:relative;display:flex;gap:8px;align-items:center}
+ .visual-password-wrap input{min-width:0;flex:1}
+ .visual-password-toggle{flex:none;min-height:44px;padding:8px 12px!important;border:1px solid #d7deee!important;background:#f4f6fc!important;color:#465b7a!important;font-size:12px!important}
+ .visual-footer{background:#fff!important;color:#75829b!important;border-top:1px solid #dfe4f2!important;box-shadow:none!important;font-size:12px!important}
+ .visual-footer strong{color:#5b4df5!important}
+ body.cm-visual :is(.modal-content,.modal-card,.partilha-card,.consent-reset-card,#password-prova-modal form,#reader-password-modal form){background:#fff!important;color:#263759!important;border:1px solid #dfe4f2!important;border-radius:18px!important;box-shadow:0 24px 80px #102d3440!important;max-height:90dvh;overflow:auto}
+ body.cm-visual :is(.modal-overlay,.partilha-modal,.consent-reset-modal,#password-prova-modal,#reader-password-modal){background:#102d347a!important;backdrop-filter:blur(5px)}
+ body.cm-visual :is(.modal-header-hero,.modal-card-header,.modal-card-footer){background:#f6f7fc!important;border-color:#dfe4f2!important;color:#263759!important}
+ body.cm-visual :is(.modal-header-hero h2,.modal-card h3,.modal-title){color:#263759!important}
+ body.cm-visual :is(.modal-header-hero p,.modal-subtitle){color:#75829b!important}
+ @media(prefers-reduced-motion:reduce){html{scroll-behavior:auto}body.cm-visual *{transition:none!important}}
+}
+
+@media screen {
+ body.visual-reader{min-height:100dvh;margin:0;padding:0 0 70px!important}
+ body.visual-reader>main{max-width:1120px!important;width:100%;padding:32px 28px 70px!important;margin:auto;min-width:0}
+ body.visual-reader main>header{display:flex;align-items:center;gap:13px;margin:0 0 24px;padding:0 0 22px;border-bottom:1px solid #dfe4f2}
+ body.visual-reader main>header h1{font-size:26px!important;line-height:1.25;margin:0;color:#263759!important}
+ body.visual-reader main>header p{font-size:13px;margin:4px 0 0;color:#75829b!important}
+ body.visual-reader :is(header>.logo,main>header>span){display:none}
+ body.visual-reader .panel{background:#fff!important;border:1px solid #dfe4f2!important;border-radius:16px!important;padding:23px!important;margin:0 0 18px!important;box-shadow:0 3px 12px #173b4004!important;min-width:0}
+ body.visual-reader .panel h2{font-size:17px;color:#263759!important;line-height:1.4;margin:0 0 13px}
+ body.visual-reader label{font-size:12px;font-weight:650;color:#4f6962!important;margin-bottom:9px}
+ body.visual-reader :is(button,.photo-button,.photo){min-height:48px;padding:12px 17px;font-size:14px!important;background:#f5f6fc;border:1px solid #d7deee;color:#263759}
+ body.visual-reader :is(.actions,.password-actions){gap:10px;flex-wrap:wrap;margin-top:15px}
+ body.visual-reader .actions>*{min-width:120px}
+ body.visual-reader :is(.hint,.status,.queue-summary,.history small){color:#75829b!important;font-size:12px;line-height:1.65}
+ body.visual-reader .hint{margin-top:12px}
+ body.visual-reader .connected{color:#5b4df5!important}
+ body.visual-reader :is(#camera,.camera){min-height:260px;background:#263759!important;border:1px solid #465b7a!important;border-radius:12px;color:#d3e8dd!important}
+ body.visual-reader :is(.camera-idle,.idle){padding:32px;line-height:1.7;color:#d3e8dd!important;font-size:14px}
+ body.visual-reader #camera video{max-height:480px;object-fit:cover}
+ body.visual-reader #camera video[hidden]{display:none!important}
+ body.visual-reader .reader-withdraw-toggle{color:#8e4840!important;background:#fff8f0;border:1px solid #efdfc7;border-radius:9px;padding:11px 13px;min-height:44px;margin-bottom:16px;font-size:12px}
+ body.visual-reader .reader-withdraw-toggle input{flex:none}
+ body.visual-reader #feedback{border-left:4px solid #a0beb0!important;background:#f7faf8!important;box-shadow:none!important}
+ body.visual-reader #feedback-title{font-size:19px;font-weight:700;line-height:1.35;color:#263759!important;margin:0 0 7px}
+ body.visual-reader #feedback-detail{font-size:14px;color:#75829b!important;margin:0;line-height:1.6}
+ body.visual-reader #feedback.success{background:#efedff!important;border-color:#14936a!important}
+ body.visual-reader #feedback.error{background:#fff0f1!important;border-color:#c74654!important}
+ body.visual-reader #feedback.warning{background:#fff6e1!important;border-color:#b27c19!important}
+ body.visual-reader :is(.photo-button,.photo){color:#426b59!important;background:transparent!important;border:1px dashed #b3cdbd!important;text-align:center;margin-top:12px}
+ body.visual-reader :is(.photo-button input,.photo input){display:none!important}
+ body.visual-reader .history{scrollbar-width:thin}
+ body.visual-reader :is(.history,#history,#missing-list){list-style:none;padding:0;margin:0;max-height:380px;overflow:auto}
+ body.visual-reader :is(.history,#history,#missing-list)>li{padding:14px 0;border-top:1px solid #e5ede7;font-size:13px;color:#465b7a;line-height:1.6}
+ body.visual-reader .sync-badge{background:#f4f6fc!important;border:1px solid #dfe4f2!important;color:#75829b!important;font-size:12px}
+ body.visual-reader .sync-badge.synced{background:#efedff!important;color:#5b4df5!important}
+ body.visual-reader footer{position:fixed;bottom:0;left:0;right:0;z-index:110;margin:0!important;min-height:44px;padding:12px 16px calc(12px + env(safe-area-inset-bottom))!important}
+ .visual-reader-step{display:flex;align-items:center;gap:8px;font-size:10px;font-weight:700;letter-spacing:.1em;text-transform:uppercase;color:#5c796a;margin-bottom:13px}
+ .visual-reader-step:before{content:attr(data-step);display:grid;place-items:center;background:#efedff;color:#5b4df5;width:23px;height:23px;border-radius:7px;letter-spacing:0}
+ .visual-reader-home{margin-left:auto;color:#75829b;font-size:12px;text-decoration:none;padding:8px}
+ body.visual-reader .visual-reader-login{max-width:480px;margin:8vh auto 20px!important;padding:30px!important}
+ body.visual-reader #password-panel:not([hidden]){max-width:480px;margin:8vh auto 20px!important;padding:30px!important}
+ body.visual-reader :is(#password-error,#fita-acesso-erro){color:#b63843!important;display:block}
+ body.visual-reader :is(.class-counts){background:#f6f7fc!important;border:1px solid #dfe4f2;border-radius:10px;gap:8px}
+ body.visual-reader .class-counts strong{color:#263759!important;font-size:25px}
+ body.visual-reader .class-counts span{color:#75829b!important;font-size:10px}
+ body.visual-reader .class-selectors{gap:12px;display:grid;grid-template-columns:1fr 1fr}
+ body.visual-reader #capture-panel{border:2px solid #c69230!important;box-shadow:0 0 0 8px #fff6e1!important}
+ body.visual-reader #motivo-area{padding-top:16px;border-top:1px solid #e5ede7;margin-top:16px}
+ body.visual-reader #capture-preview{border:1px solid #dfe4f2;border-radius:9px;max-width:100%}
+ body.visual-fita main{max-width:740px!important}
+ body.visual-fita #fita-acesso label{margin-top:15px}
+ body.visual-fita #fita-acesso .enter{width:100%;margin-top:22px}
+ body.visual-fita #fita-pendentes{text-align:center;background:#efedff;border:1px solid #bcdcc8;border-radius:10px;padding:10px;font-size:13px;color:#5b4df5}
+ body.visual-fita #fita-cartao{padding:30px!important;text-align:center}
+ body.visual-fita #fita-cartao dt{color:#75829b!important;text-transform:uppercase;letter-spacing:.1em;font-size:11px}
+ body.visual-fita #fita-cartao dd{margin:6px 0 0;color:#263759!important}
+ body.visual-fita #fita-dorsal{font-family:var(--font-mono)!important;font-size:clamp(72px,16vw,140px)!important;line-height:1.1}
+ body.visual-fita #fita-numero{font-size:50px!important;color:#5b4df5!important}
+ body.visual-fita #fita-escalao{font-size:23px!important;line-height:1.3}
+ body.visual-fita .fields{padding:20px 0;border-top:1px solid #e5ede7;display:grid;grid-template-columns:1.5fr 1fr;gap:15px}
+ body.visual-fita #fita-validar{min-height:75px;font-size:21px!important}
+ body.visual-fita #fita-desclassificar{min-height:75px;flex:0 0 110px;font-size:30px!important}
+ body.visual-fita #fita-vazio{text-align:center;padding:65px 24px!important;color:#75829b;font-size:15px}
+ @media(min-width:850px){body.visual-dorsais main{display:grid;grid-template-columns:minmax(0,1.2fr) minmax(0,1fr);gap:0 22px}body.visual-dorsais main>header{grid-column:1/-1}.visual-dorsais .visual-reader-proof{grid-column:1/-1}.visual-dorsais .visual-reader-camera{grid-column:1;grid-row:3 / span 3}.visual-dorsais #feedback{grid-column:2;grid-row:3}.visual-dorsais .visual-reader-manual{grid-column:2;grid-row:4}.visual-dorsais .visual-reader-history{grid-column:2;grid-row:5}.visual-dorsais main>details{grid-column:1/-1}.visual-dorsais #camera{min-height:360px!important}body.visual-consentimentos #reader-app:not([hidden]){display:grid;grid-template-columns:minmax(0,1.15fr) minmax(0,1fr);gap:0 22px}.visual-consentimentos .visual-reader-proof{grid-column:1/-1}.visual-consentimentos .visual-class-selectors{grid-column:2;grid-row:2}.visual-consentimentos .visual-reader-camera{grid-column:1;grid-row:2 / span 3}.visual-consentimentos #feedback{grid-column:2;grid-row:3}.visual-consentimentos #capture-panel{grid-column:1/-1;grid-row:5}.visual-consentimentos #class-missing-panel{grid-column:2;grid-row:4}.visual-consentimentos .visual-reader-history{grid-column:1/-1;grid-row:6}}
+ @media(max-width:600px){body.visual-reader>main{padding:20px 14px 70px!important}body.visual-reader main>header h1{font-size:22px!important}body.visual-reader main>header{gap:10px;margin-bottom:18px;padding-bottom:18px}body.visual-reader .panel{padding:18px!important;border-radius:14px!important;margin-bottom:14px!important}.visual-reader-home{font-size:11px}.visual-reader-login{margin-top:20px!important}body.visual-reader #password-panel:not([hidden]){margin-top:30px!important;padding:24px!important}body.visual-reader .visual-reader-camera .hint{font-size:11px}body.visual-reader #camera{min-height:240px!important}.visual-consentimentos #class-missing-panel{border-left:3px solid #5b4df5!important}body.visual-fita #fita-cartao{padding:24px!important}}
+}
+
+
+@media screen {
+ body.cm-visual.visual-v2{--visual-ink:#1b2b4e;--visual-muted:#65738e;--visual-bg:#f4f6fc;--visual-green:#5b4df5;--visual-soft:#efedff;--visual-line:#dfe4f2;--brand-primary:#253452;--brand-accent:#5b4df5;--brand-accent-hover:#4839db;--brand-accent-light:#efedff;--text:#253452;--text-heading:#253452;--text-body:#354462;--text-muted:#65738e;--success:#078e83;--success-light:#e5f7f2;--success-border:#a5dcd2;--warning:#9a640c;--warning-light:#fff7e8;--warning-border:#f0ddb4;--panel:#fff;--panel-deep:#f6f7fc;--mint:#5b4df5;--section-tone:#5b4df5;--section-wash:#efedff;background:#f4f6fc!important;color:#253452!important}
+ body.visual-v2[data-visual-section=consentimentos]{--section-tone:#078e83;--section-wash:#e8f7f3}
+ body.visual-v2[data-visual-section=dorsais]{--section-tone:#3478d6;--section-wash:#edf4ff}
+ body.visual-v2[data-visual-section=cronometragem]{--section-tone:#ad7418;--section-wash:#fff6e6}
+ body.visual-v2[data-visual-section=certificados]{--section-tone:#8055c9;--section-wash:#f4efff}
+ body.visual-v2 .visual-icon{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;flex:none;vertical-align:middle;display:inline-block;pointer-events:none}
+ body.visual-v2 .visual-icon-action{gap:9px!important}
+ body.visual-v2 :is(button,.btn):focus-visible,body.visual-v2 summary:focus-visible{outline-color:#685afa!important;outline-offset:3px}
+ body.visual-v2 .btn{font-size:13px!important;border-radius:10px!important;min-height:43px;padding:11px 16px!important}
+ body.cm-visual.visual-v2 :is(.btn-primary,button.primary){background:#5b4df5!important;border-color:#5b4df5!important;color:#fff!important;box-shadow:0 3px 8px #5b4df51a!important}
+ body.cm-visual.visual-v2 .btn-success{background:#078e83!important;border-color:#078e83!important;color:#fff!important}
+ body.cm-visual.visual-v2 .btn-secondary,body.cm-visual.visual-v2 .btn-outline{background:#fff!important;border-color:#d7deed!important;color:#435477!important}
+ body.cm-visual.visual-v2 :is(.btn-danger,button.danger){background:#fff0f1!important;border-color:#f0c6cb!important;color:#b53246!important}
+ body.visual-v2 .btn-secondary:not(:disabled):hover{background:#f1efff!important;border-color:#c4bdfd!important;color:#5242da!important}
+ body.visual-v2 .visual-brand-mark{background:#5b4df5!important;box-shadow:0 4px 12px #5b4df51a}
+ body.visual-v2 .visual-footer{color:#7a88a1!important;background:#fff!important;border-color:#e1e6f1!important}
+ body.visual-v2 .visual-footer strong{color:#5b4df5!important}
+ body.visual-v2 :is(.modal-header-hero,.modal-card-header){background:#f3f1ff!important;border-bottom:1px solid #e2ddfb!important}
+ body.visual-v2 :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=color]):not([type=file]):not([type=range]){border-color:#d2daeb!important;color:#273959!important;border-radius:10px!important}
+ body.visual-v2 .visual-password-toggle{color:#5b4df5!important;background:#f2f0ff!important;border-color:#d9d3fa!important;display:flex;align-items:center;justify-content:center;gap:7px}
+ body.visual-v2.visual-gestao #top-bar-sticky{border-color:#e3e7f4!important;padding:14px 26px!important;min-height:76px;box-shadow:0 2px 12px #26345b04!important}
+ body.visual-v2.visual-gestao .brand-text-title{color:#223151!important;font-size:18px!important;letter-spacing:-.5px}
+ body.visual-v2.visual-gestao .brand-text-sub{font-size:10px!important;letter-spacing:.12em;color:#7e8ba4!important}
+ body.visual-v2.visual-gestao .status-pill{color:#078e83!important;background:#e9f8f3!important;border:1px solid #c5e8dc!important;border-radius:24px}
+ body.visual-v2.visual-gestao .pulse-dot{background:#078e83!important}
+ body.visual-v2.visual-gestao .visual-sidebar{background:#192847!important;border-color:#192847!important;padding:28px 14px 22px}
+ body.visual-v2.visual-gestao .visual-sidebar-label{color:#879bc1!important;font-size:10px;letter-spacing:.14em;padding:0 14px;margin-bottom:5px}
+ body.visual-v2.visual-gestao .visual-sidebar .tab-btn{color:#d0d8ec!important;min-height:64px;padding:13px!important;border-radius:12px!important;gap:13px}
+ body.visual-v2.visual-gestao .visual-sidebar .tab-btn.active{color:#fff!important;background:#5b4df5!important;border-color:#6d60fa!important;box-shadow:0 6px 16px #0000000a!important}
+ body.visual-v2.visual-gestao .visual-sidebar .tab-btn:not(.active):not(:disabled):hover{background:#263a60!important;border-color:#263a60!important}
+ body.visual-v2 .visual-sidebar .visual-nav-symbol{background:#ffffff0a;border:1px solid #ffffff13;color:#aabfe6;width:32px;height:32px;border-radius:9px}
+ body.visual-v2 .visual-sidebar .tab-btn.active .visual-nav-symbol{color:#fff;background:#ffffff22;border-color:transparent}
+ body.visual-v2 .visual-step-label small{color:#93a6c7!important;font-size:10px;margin-top:4px}
+ body.visual-v2 .tab-btn.active .visual-step-label small{color:#e0dcff!important}
+ body.visual-v2 .visual-sidebar-links{border-color:#ffffff13!important;padding:20px 12px 0;gap:15px}
+ body.visual-v2 .visual-sidebar-links a{color:#a9b8d4!important}
+ body.visual-v2 .visual-sidebar-links a:hover{color:#fff!important}
+ body.visual-v2 .visual-tools-menu>summary{color:#455674;background:#fff!important;border-color:#d6deee!important;display:flex;align-items:center;gap:8px;line-height:1.3}
+ body.visual-v2 .visual-tools-menu>summary:before{display:none!important}
+ body.visual-v2 .visual-tools-menu>summary:after{font-size:13px!important;color:#8b98b2}
+ body.visual-v2 .visual-tools-items{border-color:#dce2f1;box-shadow:0 14px 38px #1d2f5920;padding:8px;min-width:245px}
+ body.visual-v2 .visual-tools-items .btn{font-size:12px!important;padding:10px 12px!important;background:#fff!important}
+ body.visual-v2 .visual-tools-items .btn:hover{background:#f3f1ff!important}
+ body.visual-v2.visual-gestao .app-header{margin:22px 28px 0 calc(var(--visual-sidebar) + 28px)!important;background:#fff!important;border:1px solid #dfe4f2!important;border-radius:15px!important;padding:18px 22px!important;display:grid!important;grid-template-columns:minmax(0,1fr) auto;align-items:center!important;gap:18px;box-shadow:0 3px 12px #26345b03!important}
+ body.visual-v2 .visual-proof-field{display:grid;grid-template-columns:minmax(0,380px);gap:6px;min-width:0}
+ body.visual-v2 .visual-proof-field>label{font-size:10px;text-transform:uppercase;letter-spacing:.08em;font-weight:700;color:#7b88a2}
+ body.visual-v2.visual-gestao #provas-dropdown{width:100%!important;border:0!important;background:#fff!important;padding:0 24px 0 0!important;height:30px!important;min-height:30px;font-size:17px!important;font-weight:700;color:#253452!important;border-radius:0!important;min-width:0}
+ body.visual-v2.visual-gestao .event-info-subtitle{font-size:11px;color:#7a88a3!important;margin:0;gap:7px}
+ body.visual-v2 .visual-proof-actions{display:flex;gap:10px;align-items:center;flex-wrap:wrap;justify-content:flex-end}
+ body.visual-v2 .visual-proof-actions>.btn-success{background:#eeecff!important;color:#5b4df5!important;border-color:#ddd8fe!important}
+ body.visual-v2 .visual-section-heading{gap:15px;align-items:center;margin-bottom:26px;justify-content:flex-start!important}
+ body.visual-v2 .visual-section-heading>div:last-child{flex:1;min-width:0}
+ body.visual-v2.visual-gestao .app-footer{margin-left:0!important;padding:16px 20px!important;margin-top:20px;background:transparent!important}
+ body.visual-v2.visual-gestao .app-footer .footer-left,body.visual-v2.visual-gestao .app-footer .footer-right{display:none!important}
+ body.visual-v2.visual-gestao .app-footer .footer-inner{justify-content:center!important}
+ body.visual-v2 .visual-section-symbol{width:56px;height:56px;display:grid;place-items:center;background:var(--section-wash);border:1px solid #ffffffa0;color:var(--section-tone);border-radius:16px;flex:none;box-shadow:0 5px 15px #28365b05}
+ body.visual-v2 .visual-section-symbol svg{width:25px;height:25px;stroke-width:1.65}
+ body.visual-v2 .visual-section-heading h1{font-size:29px;margin:3px 0 7px;color:#253452!important;font-weight:750}
+ body.visual-v2 .visual-section-heading p{font-size:13px;color:#71809b;line-height:1.65}
+ body.visual-v2 .visual-kicker{font-size:9px;letter-spacing:.12em;color:var(--section-tone)}
+ body.visual-v2 .visual-overview-stats{gap:15px;margin-bottom:24px}
+ body.visual-v2 .visual-overview-stat{position:relative;padding:24px 20px 20px;border:1px solid #dfe4f2;background:#fff!important;border-radius:15px;min-height:122px;border-top:3px solid #5b4df5}
+ body.visual-v2 .visual-overview-stat strong{font-size:34px;color:#263452!important;font-weight:750;letter-spacing:-.05em}
+ body.visual-v2 .visual-overview-stat span{font-size:11px;color:#76839d!important;margin-top:9px}
+ body.visual-v2 .visual-stat-symbol{position:absolute;right:16px;top:18px;width:36px;height:36px;border-radius:11px;display:grid;place-items:center;background:#f0edff;color:#6959e9;flex:none}
+ body.visual-v2 .visual-overview-stat[data-tone=teal]{border-top-color:#0b9b8c}
+ body.visual-v2 [data-tone=teal] .visual-stat-symbol{background:#e8f8f3;color:#078e83}
+ body.visual-v2 .visual-overview-stat[data-tone=blue]{border-top-color:#4384dd}
+ body.visual-v2 [data-tone=blue] .visual-stat-symbol{background:#edf4ff;color:#4384dd}
+ body.visual-v2 .visual-overview-stat[data-tone=amber]{border-top-color:#d3a044}
+ body.visual-v2 [data-tone=amber] .visual-stat-symbol{background:#fff6e6;color:#b4832d}
+ body.visual-v2 .visual-overview-board{display:grid;grid-template-columns:minmax(0,1.25fr) minmax(0,1fr);gap:20px}
+ body.visual-v2 :is(.visual-prep-card,.visual-race-summary-card){background:#fff;border:1px solid #dfe4f2;border-radius:16px;padding:25px;min-width:0}
+ body.visual-v2 :is(.visual-prep-card,.visual-race-summary-card)>h2{font-size:17px;font-weight:750;margin:0 0 7px;color:#2c3c5c}
+ body.visual-v2 .visual-card-intro{font-size:12px;color:#66738e;margin:0 0 23px;line-height:1.6}
+ body.visual-v2 .visual-prep-list{padding:0;margin:0 0 20px;list-style:none}
+ body.visual-v2 .visual-prep-list>li{padding:14px 0;border-top:1px solid #edf0f7;display:flex;align-items:center;gap:12px}
+ body.visual-v2 .visual-prep-icon{width:34px;height:34px;background:#f5f6fc;border-radius:10px;display:grid;place-items:center;color:#9ca9c1;flex:none}
+ body.visual-v2 .visual-prep-list strong{display:block;font-size:12px;font-weight:650;color:#40516d}
+ body.visual-v2 .visual-prep-list small{display:block;font-size:11px;line-height:1.5;color:#77839a;margin-top:3px}
+ body.visual-v2 .visual-prep-state{font-size:9px;font-weight:600;line-height:1.4;color:#7b87a0;background:#f5f6fa;border-radius:6px;padding:5px 8px;margin-left:auto;white-space:nowrap}
+ body.visual-v2 .is-complete .visual-prep-state{color:#078e83;background:#e7f7f2}
+ body.visual-v2 .is-complete .visual-prep-icon{color:#078e83;background:#edf8f4}
+ body.visual-v2 #visual-primary-overview{background:#5b4df5!important;border-color:#5b4df5!important;color:#fff!important;display:inline-flex;align-items:center;justify-content:center;gap:9px}
+ body.visual-v2 .visual-race-summary-numbers{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin:28px 0 25px}
+ body.visual-v2 .visual-race-summary-numbers>div{background:#f6f7fc;border:1px solid #edf0f7;border-radius:12px;padding:17px 10px;text-align:center}
+ body.visual-v2 .visual-race-summary-numbers strong{font-size:29px;line-height:1.2;display:block;color:#7283a5}
+ body.visual-v2 .visual-race-summary-numbers span{display:block;font-size:10px;color:#8593ae;margin-top:7px}
+ body.visual-v2 [data-state=running] strong{color:#d39525}
+ body.visual-v2 [data-state=finished] strong{color:#078e83}
+ body.visual-v2 #visual-race-progress{width:100%;height:7px;border:0;border-radius:20px;appearance:none;display:block;background:#edf0f8}
+ body.visual-v2 #visual-race-progress::-webkit-progress-bar{background:#edf0f8;border-radius:20px}
+ body.visual-v2 #visual-race-progress::-webkit-progress-value{background:linear-gradient(90deg,#7466f8,#34b9aa);border-radius:20px}
+ body.visual-v2 #visual-race-progress::-moz-progress-bar{background:#7466f8;border-radius:20px}
+ body.visual-v2 .visual-race-progress-label{font-size:11px;color:#8490aa;margin:10px 0 24px}
+ body.visual-v2 .visual-overview-help{font-size:11px;color:#6b7891;margin-top:22px}
+ body.visual-v2 .visual-overview-help:before{background:#0caa94}
+ body.visual-v2.visual-gestao .box{background:#fff!important;border:1px solid #dfe4f2!important;border-radius:15px!important;box-shadow:0 3px 12px #26345b03!important;overflow:visible}
+ body.visual-v2.visual-gestao .box>h3{display:flex;align-items:center;gap:10px;color:#354668!important;background:#f8f9fd;padding:16px 24px!important;margin:-24px -24px 22px!important;border-bottom:1px solid #e8ecf5!important;border-radius:15px 15px 0 0;font-size:15px!important}
+ body.visual-v2.visual-gestao .box>h3>svg{color:var(--section-tone);width:18px;height:18px}
+ body.visual-v2 .visual-filter-bar{padding:12px;background:#f6f8fd;border:1px solid #e7ebf5;border-radius:11px;width:100%;gap:10px!important}
+ body.visual-v2.visual-gestao .kpi-card{position:relative;padding:18px 14px 15px!important;min-height:95px;border-top:2px solid #dde6f8!important}
+ body.visual-v2 .kpi-card>.visual-stat-symbol{position:static;width:29px;height:29px;border-radius:9px;align-self:flex-start;margin-right:1px;background:var(--section-wash);color:var(--section-tone)}
+ body.visual-v2 .kpi-card .visual-stat-symbol svg{width:16px;height:16px}
+ body.visual-v2.visual-gestao .kpi-label{font-size:10px!important;color:#6b7891!important;font-weight:500}
+ body.visual-v2.visual-gestao .kpi-val{font-size:26px!important;color:#33496e!important}
+ body.visual-v2 .visual-actionbar{padding:14px 16px;background:#fff;border:1px solid #dfe4f2;border-radius:12px;gap:10px}
+ body.visual-v2 .visual-actionbar button{display:inline-flex;align-items:center;justify-content:center;gap:8px;background:#f7f8fd!important;color:#536381!important;border-color:#e1e6f2!important;padding:10px 14px!important;font-size:12px}
+ body.visual-v2 .visual-actionbar button:first-child{background:#5b4df5!important;border-color:#5b4df5!important;color:#fff!important}
+ body.visual-v2 .visual-actionbar button:nth-child(n+3){background:transparent!important;border-color:transparent!important;margin-left:0}
+ body.visual-v2 .visual-fold{border:1px solid #dfe4f2;border-left:3px solid #8e81f5;border-radius:13px;background:#fff;margin-bottom:15px}
+ body.visual-v2 .visual-fold>summary{display:flex;align-items:center;gap:10px;position:relative;padding:18px 22px!important;background:#faf9ff;list-style:none;font-size:13px;color:#485479;min-height:58px}
+ body.visual-v2 .visual-fold>summary::-webkit-details-marker{display:none}
+ body.visual-v2 .visual-fold>summary:after{content:'⌄';font-size:18px;color:#a5acc1;margin-left:auto;transition:transform .18s}
+ body.visual-v2 .visual-fold[open]>summary:after{transform:rotate(180deg)}
+ body.visual-v2 .visual-fold-description{font-size:10px!important;float:none!important;margin-left:auto;color:#a0a8bb!important;font-weight:400}
+ body.visual-v2 .visual-fold[data-category=import]{border-left-color:#5b4df5}
+ body.visual-v2 .visual-fold[data-category=pupil]{border-left-color:#3478d6}
+ body.visual-v2 .visual-fold[data-category=number]{border-left-color:#0f9d8f}
+ body.visual-v2 .visual-fold[data-category=consent]{border-left-color:#0f9d8f}
+ body.visual-v2.visual-gestao .visual-fold>.box{border:0!important;border-top:1px solid #e8eaf5!important;border-radius:0!important}
+ body.visual-v2.visual-gestao .visual-fold>.box>h3:first-child{display:none!important}
+ body.visual-v2.visual-gestao :is(.dorsal-editor-controls,.cert-editor-controls,.consent-editor-controls){background:#f6f7fd!important;border-color:#e1e6f3!important}
+ body.visual-v2.visual-gestao :is(.editor-layer-grid,.editor-align-grid) .btn{font-size:10px!important;gap:5px!important}
+ body.visual-v2 :is(.editor-layer-grid,.editor-align-grid) .visual-icon{width:14px;height:14px}
+ body.visual-v2.visual-gestao table th{background:#f1f4fb!important;color:#7988a7!important;border-color:#e1e7f3!important;font-size:10px!important}
+ body.visual-v2.visual-gestao table td{border-color:#e9edf7!important;color:#475b7c}
+ body.visual-v2.visual-gestao table tbody tr:nth-child(even){background:#fafbfe!important}
+ body.visual-v2.visual-gestao table tbody tr:hover{background:#f3f1ff!important}
+ body.visual-v2.visual-gestao table .visual-icon{width:14px;height:14px}
+ body.visual-v2.visual-gestao .drop-zone{background:#f6f4ff!important;border-color:#c4bdf2!important;color:#6f5cd3!important}
+ body.visual-v2.visual-gestao .instrucoes{background:#f3f1ff!important;border-color:#dfd9f8!important;color:#8574ad!important}
+ body.visual-v2.visual-gestao .group-races-bar{background:#f4f5fc!important;border-color:#e1e5f4!important}
+ body.visual-v2.visual-gestao .races-cockpit-toolbar{background:#f8f9fd!important;border-color:#e1e5f4!important}
+ body.visual-v2.visual-gestao .race-card{background:#fff!important;border-color:#e2e7f3!important;border-left:4px solid #d6def0!important}
+ body.visual-v2.visual-gestao .cockpit-filter-btn.active{color:#5b4df5!important;background:#efedff!important;border-color:#d7d0fb!important}
+ body.visual-v2 .cert-concluidos-area{border-top:1px solid #e1e7f4;margin-top:28px;padding-top:22px}
+ body.visual-v2 .cert-escalao-concluido{background:#faf9ff!important;border-color:#ded8fc!important;border-left:3px solid #a28bef!important;gap:8px;position:relative;padding-left:48px!important}
+ body.visual-v2 .cert-escalao-concluido>.visual-icon{position:absolute;left:17px;top:26px;color:#7558ba}
+ body.visual-v2 .cert-escalao-concluido>span{font-size:12px;color:#5d4e88}
+ body.visual-v2 .cert-escalao-concluido>small{color:#7e6b9a;font-size:10px}
+ body.visual-v2.visual-gestao #login-overlay{background:#edf0fa!important;background-image:radial-gradient(ellipse at 10% 5%,#e2ddff,transparent 55%)!important}
+ body.visual-v2.visual-gestao .login-card{border-color:#e3e6f3!important;box-shadow:0 24px 70px #36367612!important}
+ body.visual-v2.visual-gestao .login-card::before{background:#5b4df5!important;height:4px}
+ body.visual-v2 .visual-mobile-navigation{display:none}
+ body.visual-v2.visual-reader .panel{border-color:#dfe5f3!important;border-radius:16px!important;box-shadow:0 3px 12px #2b376203!important}
+ body.visual-v2.visual-reader{--mint:#078e83}
+ body.visual-v2.visual-reader main>header{border-color:#dfe5f3!important}
+ body.visual-v2.visual-reader main>header h1{color:#263759!important}
+ body.visual-v2.visual-reader .panel h2{color:#3e5074!important;font-size:16px!important}
+ body.visual-v2.visual-reader .visual-reader-step{color:#705bc0!important;font-size:9px;letter-spacing:.1em;gap:9px;margin-bottom:16px}
+ body.visual-v2.visual-reader .visual-reader-step:before{display:none}
+ body.visual-v2 .visual-reader-step-icon{display:grid;place-items:center;width:28px;height:28px;border-radius:8px;background:#f0edff;color:#705bc0}
+ body.visual-v2 .visual-reader-step-icon .visual-icon{width:15px;height:15px}
+ body.visual-v2.visual-reader #camera{background:#202d50!important;border-color:#28375f!important;position:relative}
+ body.visual-v2 .visual-camera-guide{pointer-events:none;position:absolute;inset:12%;border:1px dashed #a098d733;border-radius:14px}
+ body.visual-v2 .visual-camera-guide:before,body.visual-v2 .visual-camera-guide:after{content:'';position:absolute;width:30px;height:30px;border-color:#c1b4ff;border-style:solid}
+ body.visual-v2 .visual-camera-guide:before{left:-1px;top:-1px;border-width:3px 0 0 3px;border-radius:10px 0 0}
+ body.visual-v2 .visual-camera-guide:after{right:-1px;bottom:-1px;border-width:0 3px 3px 0;border-radius:0 0 10px}
+ body.visual-v2.visual-reader #feedback{background:#f4f2ff!important;border-left-color:#a294f2!important;border-color:#e4defa!important}
+ body.visual-v2.visual-reader #feedback.success{background:#e9f9f4!important;border-color:#9bdbca!important;border-left-color:#078e83!important}
+ body.visual-v2.visual-reader #feedback.error{background:#fff0f2!important;border-color:#efb9c2!important;border-left-color:#c74558!important}
+ body.visual-v2.visual-reader #feedback.warning{background:#fff7e7!important;border-color:#edd4a2!important;border-left-color:#c49741!important}
+ body.visual-v2.visual-reader #feedback-title{color:#5a5186!important}
+ body.visual-v2.visual-reader .reader-withdraw-toggle{background:#fff7eb!important;border-color:#f0dfc1!important;color:#a17b42!important}
+ body.visual-v2.visual-reader :is(.photo-button,.photo){color:#8674ca!important;background:#faf9ff!important;border-color:#d8cffa!important;display:flex;align-items:center;justify-content:center;gap:9px}
+ body.visual-v2.visual-reader .sync-badge.synced{background:#e8f8f2!important;color:#078e83!important;border-color:#bee8d9!important}
+ body.visual-v2.visual-fita #fita-cartao{border-top:4px solid #5b4df5!important}
+ body.visual-v2.visual-fita #fita-numero{color:#5b4df5!important}
+ body.visual-v2.visual-fita #fita-pendentes{background:#f0edff!important;border-color:#d7cefb!important;color:#7e68c9!important}
+ body.visual-v2.visual-fita #fita-validar{background:#078e83!important;border-color:#078e83!important;font-size:20px!important}
+ body.visual-v2.visual-resultados{--brand-cyan:#5b4df5;--brand-cyan-dim:#5b4df5;--brand-blue:#4384dd;--bg-stadium:#f4f6fc;--bg-card-subtle:#f6f7fd;--border-stadium:#dfe4f2;--text-main:#263759;--text-highlight:#263759;--text-muted:#7c89a5;--emerald-live:#078e83;--emerald-bright:#078e83}
+ body.visual-v2.visual-resultados .scoreboard-header{border-bottom:3px solid #e4e0fc!important;background:#fff!important}
+ body.visual-v2.visual-resultados .brand-badge-box{background:#5b4df5!important}
+ body.visual-v2.visual-resultados .live-tag{color:#078e83!important;background:#e9f8f2!important;border-color:#c5e8dc!important}
+ body.visual-v2.visual-resultados .clock-display{background:#f3f1ff!important;border-color:#e3defb!important;color:#7361d5!important}
+ body.visual-v2.visual-resultados .btn-ctrl{color:#6e63a0!important;border-color:#e0daf6!important;display:inline-flex;align-items:center;gap:8px!important}
+ body.visual-v2.visual-resultados .btn-ctrl.active{background:#f0edff!important;color:#6954cf!important}
+ body.visual-v2.visual-resultados .race-lane{border-color:#dfe5f3!important}
+ body.visual-v2.visual-resultados .lane-heading{border-top:3px solid #8577ec!important;background:#fcfbff!important;border-bottom-color:#e7e5f5!important}
+ body.visual-v2.visual-resultados .lane-female .lane-heading{border-top-color:#aa83d8!important}
+ body.visual-v2.visual-resultados .lane-kicker{color:#8b7ac9!important}
+ body.visual-v2.visual-resultados .lane-status.running{color:#078e83!important;background:#e7f8f1!important;border-color:#bfe7d8!important}
+ body.visual-v2.visual-resultados .lane-timer{color:#7560a9!important;background:#f4f1ff!important;border-color:#e1dbf7!important}
+ body.visual-v2.visual-resultados .lane-stats{background:#f7f7fd!important;color:#6b7891!important}
+ body.visual-v2.visual-resultados .lane-table-title{background:#f2f1fa!important;color:#71678e!important;border-color:#e2dff0!important}
+ body.visual-v2.visual-resultados .lane-table th{background:#f6f5fc!important;border-color:#e7e4f4!important;color:#776c92!important}
+ body.visual-v2.visual-resultados .alf-group-header{background:#eeeaff!important;border-color:#d8cff9!important;border-top:3px solid #9681de!important}
+ body.visual-v2.visual-resultados .alf-group-female .alf-group-header{background:#f4effb!important;border-color:#dfd1f2!important}
+ body.visual-v2.visual-resultados .arrivals-label{background:#f1edff!important;color:#7057b0!important}
+ @media(max-width:1180px){body.visual-v2.visual-gestao .visual-sidebar{padding:8px 16px;background:#192847!important}body.visual-v2.visual-gestao .visual-sidebar .tab-btn{min-height:44px;font-size:11px;gap:9px;padding:9px 12px!important}.visual-v2 .visual-sidebar .visual-nav-symbol{width:25px;height:25px}.visual-v2 .visual-sidebar .visual-nav-symbol svg{width:15px;height:15px}body.visual-v2.visual-gestao .app-header{margin:18px 20px 0!important}body.visual-v2 .visual-overview-board{gap:15px}body.visual-v2.visual-gestao .kpi-card{gap:7px;padding:15px 10px!important}.visual-v2 .kpi-card>.visual-stat-symbol{display:none}}
+ @media(max-width:850px){body.visual-v2 .visual-overview-board{grid-template-columns:1fr}body.visual-v2 .visual-proof-field{grid-template-columns:minmax(0,1fr)}body.visual-v2.visual-gestao .app-header{grid-template-columns:minmax(0,1fr)}body.visual-v2 .visual-proof-actions{justify-content:flex-start}body.visual-v2 .visual-overview-stat{padding:20px 17px;min-height:118px}.visual-v2 .visual-stat-symbol{width:29px;height:29px;right:12px;top:14px}.visual-v2 .visual-stat-symbol svg{width:16px;height:16px}.visual-v2 .visual-fold-description{display:none}body.visual-v2.visual-gestao .box>h3{margin:-18px -18px 20px!important;padding:16px 18px!important}}
+ @media(max-width:660px){body.visual-v2.visual-gestao .visual-sidebar>nav.tabs{display:none!important}body.visual-v2 .visual-mobile-navigation{display:flex;align-items:center;gap:12px;min-width:0}.visual-v2 .visual-mobile-navigation label{color:#9fb1d1;font-size:10px;white-space:nowrap;letter-spacing:.02em}.visual-v2 #visual-stage-select{flex:1;min-width:0;min-height:39px!important;height:39px;font-size:12px!important;border-color:#344870!important;background:#25395f!important;color:#f1f5ff!important;padding:8px 30px 8px 12px;outline-offset:1px}.visual-v2 .visual-proof-actions>.btn{flex:1}.visual-v2 .visual-proof-actions .visual-event-menu{flex:1}.visual-v2 .visual-proof-actions .visual-event-menu>summary{justify-content:center;width:100%}body.visual-v2 .visual-section-symbol{width:44px;height:44px;border-radius:13px}body.visual-v2 .visual-section-symbol svg{width:21px;height:21px}body.visual-v2 .visual-section-heading{gap:12px;margin-bottom:22px;align-items:flex-start}body.visual-v2 .visual-section-heading h1{font-size:23px}body.visual-v2 .visual-section-heading p{font-size:12px}.visual-v2 .visual-kicker{font-size:8px}.visual-v2 .visual-overview-stat strong{font-size:30px}.visual-v2 .visual-overview-stat span{font-size:10px!important;max-width:110px}.visual-v2 .visual-prep-state{font-size:8px;padding:4px 6px}.visual-v2 .visual-prep-list>li{gap:9px}.visual-v2 .visual-prep-list strong{font-size:11px}.visual-v2 .visual-prep-list small{font-size:10px}.visual-v2 :is(.visual-prep-card,.visual-race-summary-card){padding:20px}body.visual-v2 .visual-proof-actions{gap:8px}.visual-v2 .visual-filter-bar{padding:10px}.visual-v2 .visual-actionbar{padding:10px;gap:8px}.visual-v2 .visual-actionbar button{font-size:11px!important;padding:9px 11px!important}.visual-v2 .visual-actionbar .visual-icon{width:15px;height:15px}.visual-v2 .visual-fold>summary{font-size:12px;padding:17px!important;min-height:54px}.visual-v2 .visual-fold>summary>.visual-icon{width:16px;height:16px}body.visual-v2 .visual-overview-stats{gap:11px}.visual-v2 .visual-race-summary-numbers strong{font-size:26px}}
+ @media(max-width:480px){body.visual-v2.visual-gestao #top-bar-sticky{min-height:64px;padding:12px!important;gap:9px!important}.visual-v2 .visual-top-only{position:relative;width:37px!important;min-width:37px!important;height:37px!important;min-height:37px!important;padding:8px!important;display:inline-flex!important;align-items:center;justify-content:center}.visual-v2 .visual-top-only .visual-button-label{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden;white-space:nowrap}.visual-v2 .visual-top-only>.visual-icon{width:17px;height:17px}.visual-v2 .partilha-top-controls{display:flex!important;gap:5px!important}.visual-v2 .backup-controls{gap:5px!important}.visual-v2 .backup-controls>.visual-tools-menu>summary{font-size:0!important;width:37px;height:37px;min-height:37px;padding:8px;justify-content:center;border-radius:10px}.visual-v2 .backup-controls>.visual-tools-menu>summary:after{display:none}.visual-v2 .backup-controls>.visual-tools-menu>summary svg{width:17px;height:17px}.visual-v2 .brand-text-title{font-size:14px!important}.visual-v2 .brand-badge{gap:8px!important}.visual-v2 .visual-brand-mark{width:30px;height:30px}.visual-v2 .brand-text-sub{display:none!important}body.visual-v2.visual-gestao .app-header{margin:14px 12px 0!important;padding:16px!important;gap:13px}body.visual-v2.visual-gestao #provas-dropdown{font-size:15px!important}.visual-v2 .visual-proof-field>label{font-size:9px}.visual-v2 .visual-proof-actions .btn{font-size:11px!important;padding:9px!important;min-height:38px}.visual-v2 .visual-proof-actions summary{font-size:11px;min-height:38px;padding:9px 10px}.visual-v2 .event-info-subtitle{font-size:10px!important}body.visual-v2.visual-gestao .kpi-label{font-size:9px!important}body.visual-v2.visual-gestao .kpi-card{min-height:84px;border-top:2px solid #dce5f6!important;padding:12px 9px!important}body.visual-v2.visual-gestao .kpi-val{font-size:23px!important}body.visual-v2.visual-gestao .btn-sm{font-size:11px!important}.visual-v2 .visual-prep-icon{width:29px;height:29px;border-radius:9px}.visual-v2 .visual-prep-icon svg{width:15px;height:15px}.visual-v2 .visual-prep-list small{max-width:145px}.visual-v2 .visual-overview-stat{padding:21px 14px 16px;min-height:115px}.visual-v2 .visual-stat-symbol{width:25px;height:25px;top:12px;right:12px}.visual-v2 .visual-stat-symbol svg{width:14px;height:14px}.visual-v2 .visual-proof-actions>.btn-success{white-space:nowrap}.visual-v2 .visual-proof-actions .visual-event-menu{min-width:0}.visual-v2 .visual-fold>.box{padding:17px!important}.visual-v2.visual-reader .visual-reader-home{font-size:10px}.visual-v2.visual-reader .visual-icon-action{font-size:12px!important;gap:7px!important}.visual-v2.visual-reader .visual-icon{width:16px;height:16px}.visual-v2 .visual-password-wrap .visual-password-toggle{font-size:0!important;min-width:44px}.visual-v2 .visual-password-toggle .visual-icon{width:19px;height:19px}.visual-v2 .visual-fold>summary>.visual-icon{flex:none}.visual-v2 .visual-fold>summary{gap:9px}}
+}
+
+</style><style media="print">.visual-sidebar,.visual-skip,.visual-actionbar,.visual-section-heading,.visual-tools-menu,.visual-reader-home{display:none!important}</style>
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin><link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700;800;900&display=swap" rel="stylesheet"><style id="cm-percurso-leitor">
+/* Identidade "Corta-Mato" nos leitores (dorsais, autorizações e fitas): a mesma da gestão. Base clara para ler ao sol. */
+@media screen {
+ body.cmp.visual-reader.visual-v2{
+  --c-bg:#f3f5f8;--c-soft:#f6f8fb;--c-line:#e2e7ee;--c-line-2:#c9d2de;--c-ink:#0f1c2e;--c-text:#34405a;--c-muted:#5d6a80;
+  --c-green:#0f7a43;--c-green-dk:#0a5a31;--c-green-wash:#e5f4eb;--c-green-mid:#a7d8b8;--c-sun:#ffc21a;--c-sun-wash:#fff6d6;--c-sun-ink:#5c4400;
+  --c-red:#c2362b;--c-red-wash:#fdf0ee;--c-red-txt:#c2362b;--c-card:#fff;--c-chrome:#0f1c2e;--c-sun-line:#f0d27a;--c-red-line:#f1c2bc;
+  --f-body:'Figtree','Segoe UI',Roboto,Arial,sans-serif;--h-credit:32px;
+  --mint:var(--c-green);--muted:var(--c-muted);--line:var(--c-line);
+  color-scheme:light;background:var(--c-bg)!important;background-image:none!important;color:var(--c-text)!important;font-family:var(--f-body)!important;font-size:16px;
+  padding-bottom:calc(var(--h-credit) + env(safe-area-inset-bottom,0px))!important;
+ }
+ body.cmp.visual-reader.visual-v2{--tone:#c93a1f;--tone-2:#d33f1c;--tone-dk:#9e2c16;--tone-wash:#fdece8;--tone-txt:#9e2c16}
+ body.cmp.visual-reader.visual-v2.visual-consentimentos{--tone:#6a3fd0;--tone-2:#8456e6;--tone-dk:#5030a3;--tone-wash:#f0ebfc;--tone-txt:#5030a3}
+ html:has(body.cmp){background:#f3f5f8!important}
+ body.cmp.visual-reader.visual-v2 :is(button,input,select,textarea,label){font-family:var(--f-body)!important}
+ body.cmp.visual-reader.visual-v2 :is(button,a,input,select,textarea,summary):focus-visible{outline:3px solid var(--c-sun)!important;outline-offset:2px}
+ body.cmp.visual-reader.visual-v2 main{display:block!important;max-width:620px!important;padding:0 16px 28px!important;margin:0 auto!important}
+ body.cmp.visual-reader.visual-v2 #reader-app:not([hidden]){display:block!important}
+ .cmp-ico{width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+ /* Cabeçalho claro, igual à gestão */
+ body.cmp.visual-reader.visual-v2 main>header{position:relative;display:flex!important;align-items:center;gap:12px;margin:0 calc(50% - 50vw)!important;padding:14px max(16px,calc(50vw - 294px))!important;background:linear-gradient(115deg,var(--tone) 0 60%,var(--tone-2))!important;border:0!important;color:#fff;min-height:74px}
+ body.cmp.visual-reader.visual-v2 main>header>:is(.logo,span:first-child:not(.cmp-mark),.visual-brand-mark){display:none!important}
+ body.cmp.visual-reader.visual-v2 main>header>.cmp-mark{display:grid!important}
+ .cmp-mark{width:44px;height:44px;border-radius:50%;background:#fff;color:var(--tone);display:grid;place-items:center;flex:none;box-shadow:0 0 0 4px #ffffff40}
+ .cmp-mark .cmp-ico{width:21px;height:21px}
+ body.cmp.visual-reader.visual-v2 main>header h1{font:800 21px/1.15 var(--f-body)!important;letter-spacing:-.02em;color:#fff!important;margin:0!important;text-transform:none!important}
+ body.cmp.visual-reader.visual-v2 main>header p{margin:2px 0 0!important;color:#ffffffe0!important;font-size:13px!important}
+ body.cmp.visual-reader.visual-v2 main>header>div{min-width:0;flex:1}
+ body.cmp.visual-reader.visual-v2 main>header :is(button,a){margin-left:auto}
+ body.cmp.visual-reader.visual-v2 .visual-reader-home{display:inline-flex!important;align-items:center;min-height:44px;padding:0 14px;border-radius:12px;border:0;color:var(--tone-dk)!important;text-decoration:none;font-size:14px!important;font-weight:800;white-space:nowrap;background:#fff}
+ body.cmp.visual-reader.visual-v2 #fita-trocar{background:#fff!important;border:0!important;color:var(--tone-dk)!important;border-radius:12px!important;min-height:44px!important;font-size:14px!important}
+
+ /* Percurso de topo (bolas) */
+ .cmp-percurso{position:sticky;top:0;z-index:50;margin:0 calc(50% - 50vw) 18px;background:var(--c-card);border-bottom:1px solid var(--c-line)}
+ .cmp-percurso ol{list-style:none;margin:0 auto;padding:10px 16px;max-width:620px;display:grid;grid-auto-flow:column;grid-auto-columns:minmax(0,1fr)}
+ .cmp-percurso li{position:relative;min-width:0}
+ .cmp-percurso li:not(:last-child)::after{content:'';position:absolute;top:18px;left:calc(50% + 22px);right:calc(-50% + 22px);height:3px;border-radius:3px;background:repeating-linear-gradient(90deg,var(--c-line-2) 0 8px,transparent 8px 13px)}
+ .cmp-percurso li.is-done:not(:last-child)::after{background:var(--c-green)}
+ body.cmp.visual-reader.visual-v2 .cmp-percurso button{all:unset;box-sizing:border-box;display:flex!important;flex-direction:column;align-items:center;gap:5px;width:100%;min-height:60px!important;cursor:pointer;text-align:center;background:transparent!important;border:0!important;box-shadow:none!important;padding:0!important;border-radius:10px!important;color:inherit!important}
+ body.cmp.visual-reader.visual-v2 .cmp-percurso button:disabled{cursor:default;opacity:.45!important}
+ .cmp-ponto{width:38px;height:38px;border-radius:50%;display:grid;place-items:center;background:var(--c-card);border:2px solid var(--c-line-2);color:var(--c-muted);font:800 16px/1 var(--f-body)}
+ .cmp-ponto .cmp-ico{width:19px;height:19px;stroke-width:3}
+ .cmp-percurso li.is-done .cmp-ponto{background:var(--c-green);border-color:var(--c-green);color:#fff}
+ .cmp-percurso button[aria-current=step] .cmp-ponto{background:var(--tone);border-color:var(--c-card);color:#fff;box-shadow:0 0 0 3px var(--tone),0 6px 14px -6px var(--tone)}
+ .cmp-percurso button[aria-current=step] .cmp-rot{color:var(--tone-txt)}
+ .cmp-rot{font:700 12px/1.15 var(--f-body);color:var(--c-ink);max-width:100%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;padding:0 2px}
+
+ /* Painéis */
+ body.cmp.visual-reader.visual-v2 .panel{background:var(--c-card)!important;border:1px solid var(--c-line)!important;border-top:5px solid var(--tone)!important;border-radius:18px!important;box-shadow:0 1px 2px #14231b0f!important;padding:18px!important;margin:0 0 14px!important;color:var(--c-text)!important;scroll-margin-top:84px}
+ body.cmp.visual-reader.visual-v2 .panel h2{font:800 20px/1.2 var(--f-body)!important;letter-spacing:-.015em;color:var(--c-ink)!important;margin:0 0 10px!important;text-transform:none!important}
+ body.cmp.visual-reader.visual-v2 .visual-reader-step{display:inline-flex!important;align-items:center;gap:8px;margin:0 0 12px!important;padding:5px 12px;border-radius:999px;background:var(--tone);font:800 13px/1.2 var(--f-body)!important;letter-spacing:0!important;text-transform:none!important;color:#fff!important}
+ body.cmp.visual-reader.visual-v2 .visual-reader-step::before{content:'Passo ' attr(data-step) ' ·'!important;display:inline!important;position:static!important;width:auto!important;height:auto!important;border:0!important;background:none!important;color:inherit!important;font:inherit!important;border-radius:0!important;padding:0!important}
+ body.cmp.visual-reader.visual-v2 .visual-reader-step-icon{display:none!important}
+ body.cmp.visual-reader.visual-v2 label{color:var(--c-text)!important;font-size:15px!important;font-weight:700!important}
+ body.cmp.visual-reader.visual-v2 :is(.hint,.status,#fita-pendentes,#fita-ligacao,.queue-summary){color:var(--c-muted)!important;font-size:15px!important;line-height:1.6!important}
+ body.cmp.visual-reader.visual-v2 :is(input,select,textarea):not([type=checkbox]):not([type=radio]):not([type=file]){background:var(--c-card)!important;color:var(--c-ink)!important;border:1.5px solid var(--c-line-2)!important;border-radius:12px!important;min-height:50px!important;font-size:16px!important;box-shadow:none!important}
+ body.cmp.visual-reader.visual-v2 :is(input,select,textarea):not([type=checkbox]):not([type=radio]):focus{border-color:var(--tone)!important;box-shadow:0 0 0 4px var(--tone-wash)!important;outline:none}
+ body.cmp.visual-reader.visual-v2 option{background:var(--c-card);color:var(--c-ink)}
+ body.cmp.visual-reader.visual-v2 input[type=checkbox]{accent-color:var(--tone);width:22px;height:22px}
+ body.cmp.visual-reader.visual-v2 :is(button,.photo-button,.photo):not(.cmp-percurso button){font-family:var(--f-body)!important;font-weight:700!important;border-radius:12px!important;min-height:52px!important;background:var(--c-card)!important;color:var(--c-ink)!important;border:1.5px solid var(--c-line-2)!important;box-shadow:none!important;text-shadow:none!important}
+ body.cmp.visual-reader.visual-v2 :is(button,.photo-button,.photo):not(:disabled):not(.cmp-percurso button):hover{border-color:var(--c-green)!important}
+ body.cmp.visual-reader.visual-v2 :is(button.primary,.primary,button[type=submit],#password-submit,#fita-entrar,#start){background:var(--tone)!important;border-color:var(--tone)!important;color:#fff!important;box-shadow:0 10px 20px -12px var(--tone)!important}
+ body.cmp.visual-reader.visual-v2 :is(button.primary,.primary,button[type=submit]):not(:disabled):hover{background:var(--tone-dk)!important;border-color:var(--tone-dk)!important}
+ body.cmp.visual-reader.visual-v2 :is(button.danger,.danger){background:var(--c-red)!important;border-color:var(--c-red)!important;color:#fff!important}
+ body.cmp.visual-reader.visual-v2 button:disabled:not(.cmp-percurso button){opacity:.5!important}
+ body.cmp.visual-reader.visual-v2 :is(.photo-button,.photo){display:flex!important;align-items:center;justify-content:center;gap:8px;margin-top:10px!important;border-style:dashed!important;color:var(--c-text)!important}
+ body.cmp.visual-reader.visual-v2 .reader-withdraw-toggle{background:var(--c-sun-wash)!important;border:1px solid var(--c-sun-line)!important;color:var(--c-sun-ink)!important;border-radius:14px!important;padding:12px 14px!important}
+
+ /* Câmara */
+ body.cmp.visual-reader.visual-v2 #camera{background:var(--c-chrome)!important;border:0!important;border-radius:16px!important;color:#cfd8d2!important;position:relative;min-height:260px}
+ body.cmp.visual-reader.visual-v2 :is(.camera-idle,#camera-idle,.idle){color:#cfd8d2!important}
+ body.cmp.visual-reader.visual-v2 .visual-camera-guide{border-color:#ffffff30!important}
+ body.cmp.visual-reader.visual-v2 .visual-camera-guide::before,body.cmp.visual-reader.visual-v2 .visual-camera-guide::after{border-color:var(--c-sun)!important}
+
+ /* Resultado da leitura */
+ body.cmp.visual-reader.visual-v2 #feedback{border-left:8px solid var(--c-line-2)!important;background:var(--c-card)!important}
+ body.cmp.visual-reader.visual-v2 #feedback-title{font:800 24px/1.15 var(--f-body)!important;letter-spacing:-.015em;color:var(--c-ink)!important;text-transform:none!important}
+ body.cmp.visual-reader.visual-v2 #feedback-detail{color:var(--c-text)!important;font-size:16px!important}
+ body.cmp.visual-reader.visual-v2 #feedback.success{background:var(--c-green-wash)!important;border-color:var(--c-green-mid)!important;border-left-color:var(--c-green)!important}
+ body.cmp.visual-reader.visual-v2 #feedback.success #feedback-title{color:var(--c-green-dk)!important}
+ body.cmp.visual-reader.visual-v2 #feedback.error{background:var(--c-red-wash)!important;border-color:var(--c-red-line)!important;border-left-color:var(--c-red)!important}
+ body.cmp.visual-reader.visual-v2 #feedback.error #feedback-title{color:var(--c-red-txt)!important}
+ body.cmp.visual-reader.visual-v2 #feedback:is(.warning,.pending){background:var(--c-sun-wash)!important;border-color:var(--c-sun-line)!important;border-left-color:var(--c-sun)!important}
+ body.cmp.visual-reader.visual-v2 #feedback:is(.warning,.pending) #feedback-title{color:var(--c-sun-ink)!important}
+ body.cmp.visual-reader.visual-v2 .scan-toast{background:var(--c-green)!important;border:0!important;color:#fff!important;border-radius:20px!important;box-shadow:0 18px 50px #14231b40!important}
+ body.cmp.visual-reader.visual-v2 #scan-toast :is(#toast-title,#toast-detail,#toast-icon){color:#fff!important}
+ body.cmp.visual-reader.visual-v2 .scan-toast:is(.warning,.pending){background:#8a6400!important}
+ body.cmp.visual-reader.visual-v2 .scan-toast.error{background:var(--c-red)!important}
+ body.cmp.visual-reader.visual-v2 .scan-toast .toast-icon{width:52px;height:52px;border-radius:14px!important;background:#ffffff26;display:grid;place-items:center;font-size:28px!important}
+ body.cmp.visual-reader.visual-v2.scan-success::after{border-color:var(--c-green)!important;box-shadow:inset 0 0 45px #157a4626!important}
+ body.cmp.visual-reader.visual-v2 .sync-badge{background:var(--c-soft)!important;border:1px solid var(--c-line)!important;color:var(--c-muted)!important;border-radius:12px!important}
+ body.cmp.visual-reader.visual-v2 .sync-badge.synced{background:var(--c-green-wash)!important;color:var(--c-green-dk)!important;border-color:var(--c-green-mid)!important}
+ body.cmp.visual-reader.visual-v2 .sync-badge.pending{background:var(--c-sun-wash)!important;color:var(--c-sun-ink)!important;border-color:var(--c-sun-line)!important}
+ body.cmp.visual-reader.visual-v2 .connected{color:var(--c-green)!important}
+ body.cmp.visual-reader.visual-v2 :is(#history,.history,#missing-list){list-style:none;padding:0;margin:0}
+ body.cmp.visual-reader.visual-v2 :is(#history,.history,#missing-list)>li{padding:12px 0!important;border-bottom:1px solid var(--c-line)!important;color:var(--c-text)!important;background:transparent!important}
+ body.cmp.visual-reader.visual-v2 :is(#history,.history,#missing-list)>li:last-child{border-bottom:0!important}
+ body.cmp.visual-reader.visual-v2 :is(#history,.history,#missing-list)>li small{color:var(--c-muted)!important}
+ body.cmp.visual-reader.visual-v2 .class-counts>div{background:var(--c-soft)!important;border:1px solid var(--c-line)!important;border-radius:14px!important}
+ body.cmp.visual-reader.visual-v2 .class-counts span{color:var(--c-muted)!important;font-weight:600}
+ body.cmp.visual-reader.visual-v2 .class-counts strong{font:800 30px/1 var(--f-body)!important;color:var(--c-ink)!important}
+
+ /* Fita */
+ body.cmp.visual-reader.visual-v2 #fita-cartao{border-top:10px solid var(--tone)!important}
+ body.cmp.visual-reader.visual-v2 #fita-cartao dt{color:var(--c-muted)!important;font-size:13px!important;font-weight:700}
+ body.cmp.visual-reader.visual-v2 #fita-dorsal{font:800 clamp(80px,24vw,130px)/1 var(--f-body)!important;color:var(--c-ink)!important;letter-spacing:-.02em!important}
+ body.cmp.visual-reader.visual-v2 #fita-escalao{color:var(--c-ink)!important;font-weight:800!important}
+ body.cmp.visual-reader.visual-v2 #fita-numero{color:var(--tone)!important;font:800 44px/1 var(--f-body)!important}
+ body.cmp.visual-reader.visual-v2 #fita-validar{background:var(--c-green)!important;border-color:var(--c-green)!important;color:#fff!important;min-height:80px!important;font-size:24px!important;border-radius:18px!important}
+ body.cmp.visual-reader.visual-v2 #fita-desclassificar{min-height:80px!important;border-radius:18px!important}
+ body.cmp.visual-reader.visual-v2 #fita-pendentes{background:var(--c-card)!important;border:1px solid var(--c-line)!important;border-radius:999px!important;padding:8px 16px!important;display:inline-block}
+ body.cmp.visual-reader.visual-v2 #fita-vazio{color:var(--c-muted)!important;border-style:dashed!important}
+
+ /* Botões que já trazem o símbolo no texto: sem ícone repetido */
+ body.cmp.visual-reader.visual-v2 :is(#fita-validar,#fita-desclassificar)>svg.visual-icon{display:none!important}
+ body.cmp.visual-reader.visual-v2 #fita-desclassificar{font-size:30px!important}
+ /* Passos concluídos não ficam esbatidos */
+ body.cmp.visual-reader.visual-v2 .cmp-percurso li.is-done button:disabled{opacity:1!important}
+
+ /* Janela de password */
+ body.cmp.visual-reader.visual-v2 #reader-password-modal{background:#14231b99!important}
+ body.cmp.visual-reader.visual-v2 #reader-password-modal form{background:var(--c-card)!important;color:var(--c-text)!important;border:0!important;border-radius:22px!important;border-top:8px solid var(--tone)!important}
+ body.cmp.visual-reader.visual-v2 #reader-password-modal h2{color:var(--c-ink)!important;font:800 24px/1.2 var(--f-body)!important;text-transform:none!important}
+ body.cmp.visual-reader.visual-v2 #reader-password-error,body.cmp.visual-reader.visual-v2 .error:not(.scan-toast){color:var(--c-red-txt)!important}
+
+ /* Faixa de créditos: única, fixa e sempre visível */
+ body.cmp.visual-reader.visual-v2 footer.credit-bar{position:fixed;left:0;right:0;bottom:env(safe-area-inset-bottom,0px);z-index:100001;height:var(--h-credit);min-height:0!important;display:block;margin:0!important;padding:0 12px!important;background:var(--c-chrome)!important;color:#c5d1e2!important;border:0!important;border-top:3px solid var(--tone)!important;box-shadow:none!important;font:500 12.5px/calc(var(--h-credit) - 3px) var(--f-body)!important;text-align:center;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+ body.cmp.visual-reader.visual-v2 footer.credit-bar b{color:#fff!important;font-weight:800}
+ body.cmp.visual-reader.visual-v2 footer.credit-bar .credit-sep{color:var(--c-sun)!important;margin:0 6px}
+ @media(max-width:380px){body.cmp.visual-reader.visual-v2{--h-credit:44px}body.cmp.visual-reader.visual-v2 footer.credit-bar{display:block!important;white-space:normal;line-height:16px!important;font-size:11.5px!important;padding:5px 10px!important}body.cmp.visual-reader.visual-v2 footer.credit-bar .credit-sep{margin:0 4px}.cmp-rot{font-size:11px;letter-spacing:-.02em}}
+ @media(max-width:420px){body.cmp.visual-reader.visual-v2 .class-selectors{display:grid!important;grid-template-columns:minmax(0,1fr)!important;gap:12px!important}body.cmp.visual-reader.visual-v2 main>header:has(#fita-trocar:not([hidden])) p{display:none!important}body.cmp.visual-reader.visual-v2 main>header{gap:8px}body.cmp.visual-reader.visual-v2 main>header h1{font-size:19px!important}body.cmp.visual-reader.visual-v2 .visual-reader-home{padding:0 10px;font-size:13px!important}}
+ /* ---------- Modo escuro: variáveis e o pouco que não é variável ---------- */
+ html[data-tema="escuro"]:has(body.cmp){background:#0a101c!important}
+ html[data-tema="escuro"] body.cmp.visual-reader.visual-v2{color-scheme:dark;--c-bg:#0a101c;--c-soft:#141e30;--c-card:#111a2a;--c-line:#25324b;--c-line-2:#36476a;--c-ink:#f1f5fb;--c-text:#c9d3e3;--c-muted:#9aa8be;--c-chrome:#050a13;--c-green-dk:#6fdca2;--c-green-wash:#0d2a1b;--c-green-mid:#1f5a3a;--c-sun-wash:#2f2609;--c-sun-ink:#ffd666;--c-sun-line:#6b5414;--c-red-wash:#3a1512;--c-red-line:#6e2a22;--c-red-txt:#ff8f80;--tone-wash:#3b1a12;--tone-txt:#ffa58c}
+ html[data-tema="escuro"] body.cmp.visual-reader.visual-v2.visual-consentimentos{--tone-wash:#2a1f4a;--tone-txt:#c4b0ff}
+ html[data-tema="escuro"] body.cmp.visual-reader.visual-v2 .panel{box-shadow:none!important}
+ body.cmp.visual-reader.visual-v2 details.panel>summary{color:var(--c-ink)!important}
+ body.cmp.visual-reader.visual-v2 #class-counts.class-counts{background:transparent!important}
+ /* Ecrãs muito estreitos com "Trocar prova": o cabeçalho tem quatro elementos, o símbolo sai para caber o título. */
+ @media(max-width:380px){body.cmp.visual-reader.visual-v2 main>header h1{font-size:17px!important}body.cmp.visual-reader.visual-v2 main>header p{display:none!important}}
+ @media(max-width:380px){body.cmp.visual-reader.visual-v2 main>header:has(#fita-trocar:not([hidden])){padding-left:12px!important;padding-right:12px!important}body.cmp.visual-reader.visual-v2 main>header:has(#fita-trocar:not([hidden]))>.cmp-mark{display:none!important}body.cmp.visual-reader.visual-v2 #fita-trocar{padding:0 10px!important;white-space:nowrap;font-size:13px!important}}
+ html[data-tema="escuro"] body.cmp.visual-reader.visual-v2 .connected{color:#6fdca2!important}
+ html[data-tema="escuro"] body.cmp.visual-reader.visual-v2 #reader-password-modal{background:#000000b8!important}
+ /* Botão de tema no cabeçalho colorido */
+ .cm-tema-ico{width:21px;height:21px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+ body.cmp.visual-reader.visual-v2 main>header button.cm-tema-btn[data-cm-tema-btn]:not(#cm-x){flex:none;margin-left:auto!important;width:44px!important;height:44px!important;min-height:44px!important;padding:0!important;display:grid!important;place-items:center;border-radius:12px!important;background:#ffffff26!important;border:1.5px solid #ffffff66!important;color:#fff!important;box-shadow:none!important}
+ body.cmp.visual-reader.visual-v2 main>header button.cm-tema-btn[data-cm-tema-btn]:not(#cm-x):hover{background:#ffffff40!important;border-color:#fff!important}
+ body.cmp.visual-reader.visual-v2 main>header .cm-tema-btn .cm-tema-rot{display:none}
+ body.cmp.visual-reader.visual-v2 main>header .cm-tema-btn~:is(a,button){margin-left:0!important}
+}
+@media print{footer.credit-bar,.cmp-percurso{display:none!important}}
+</style><style>.cm-aviso-fixo,html[data-tema="escuro"] .cm-aviso-fixo{position:fixed;z-index:6500;left:16px;right:16px;bottom:72px;max-width:760px;margin:0 auto;display:flex;flex-wrap:wrap;align-items:center;gap:10px 14px;padding:12px 14px;border-radius:12px;background:#a32a21;color:#fff;font-weight:600;font-size:14px;line-height:1.45;box-shadow:0 8px 24px rgba(15,28,46,.3)}.cm-aviso-fixo span{flex:1 1 240px;min-width:0;color:#fff}.cm-aviso-fixo button,html[data-tema="escuro"] .cm-aviso-fixo button{min-height:44px;padding:0 14px;border:1.5px solid #fff;border-radius:10px;background:transparent;color:#fff;font:inherit;cursor:pointer}html,body.cmp.visual-reader{overflow-x:clip}</style></head><body class="cm-visual visual-v2 visual-fita visual-reader cmp"><main>
+<header><div><h1>Fita</h1><p>Corta-Mato · Validação na meta</p></div><button type="button" id="fita-trocar" hidden onclick="bloquearAcessoFita()">Trocar prova</button></header>
+<form id="fita-acesso" class="panel" onsubmit="validarAcessoFita(event)"><label for="fita-prova">Prova</label><select id="fita-prova" onchange="alterarProvaFita()"><option value="">A carregar provas…</option></select><label for="fita-password">Password de quem criou a prova ou de um administrador</label><input type="password" id="fita-password" autocomplete="current-password" required><button type="submit" class="primary enter" id="fita-entrar">Entrar</button><p id="fita-acesso-erro" class="status error" role="alert"></p></form>
+<p id="fita-ligacao" class="status" role="status">A ligar à plataforma…</p>
+<section id="fita-app" hidden aria-label="Validação de fitas"><p id="fita-pendentes"></p><article id="fita-cartao" class="panel" hidden><dl><dt>Dorsal</dt><dd id="fita-dorsal" class="dorsal"></dd></dl><div class="fields"><dl><dt>Escalão</dt><dd id="fita-escalao" class="escalao"></dd></dl><dl><dt>N.º de fitas</dt><dd id="fita-numero" class="fitas"></dd></dl></div><div class="actions"><button type="button" class="primary" id="fita-validar" onclick="responderFita('validar')">✓ Validar</button><button type="button" class="danger" id="fita-desclassificar" aria-label="Desclassificar" title="Desclassificar" onclick="responderFita('desclassificar')">✕</button></div></article><div id="fita-vazio" class="panel" hidden>A aguardar chegadas à meta.</div><p id="fita-feedback" role="status" aria-live="polite"></p></section>
+</main><footer class="credit-bar" role="contentinfo">Desenvolvido por<span class="cm-logo"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 712 100" role="img" aria-label="Nuno Lopes 2027" xmlns:c2pa="http://c2pa.org/manifest"><rect y="2" width="96" height="96" rx="21.600" fill="#17251F"/><g transform="translate(0 2) scale(.6)" fill="none" stroke-width="16" stroke-linecap="round" stroke-linejoin="round"><path d="M46 50 80 80 46 110" stroke="#F4F1E8"/><path d="M92 110h28" stroke="#F5C542"/></g><path transform="translate(118 72) scale(0.08600000000000001)" class="cml-tinta" d="M51 0V-310V-528H184L185 -348H200Q210 -413 233 -456Q255 -499 292 -521Q329 -542 382 -542Q472 -542 518 -480Q565 -419 565 -289V0H403V-269Q403 -340 382 -373Q362 -406 320 -406Q285 -406 262 -384Q238 -362 225 -320Q213 -278 213 -218V0ZM789 14Q699 14 654 -48Q609 -110 609 -237V-528H771V-251Q771 -183 790 -152Q810 -122 849 -122Q874 -122 893 -134Q912 -147 926 -171Q939 -195 946 -229Q953 -263 953 -307V-528H1115V-224V0H982L981 -181H966Q955 -112 933 -69Q911 -26 876 -6Q841 14 789 14ZM1172 0V-310V-528H1305L1306 -348H1321Q1331 -413 1354 -456Q1376 -499 1413 -521Q1450 -542 1503 -542Q1593 -542 1639 -480Q1686 -419 1686 -289V0H1524V-269Q1524 -340 1503 -373Q1483 -406 1441 -406Q1406 -406 1383 -384Q1359 -362 1346 -320Q1334 -278 1334 -218V0ZM1981 14Q1902 14 1841 -17Q1781 -48 1747 -109Q1713 -171 1713 -264Q1713 -359 1747 -420Q1782 -482 1843 -512Q1904 -542 1982 -542Q2062 -542 2122 -511Q2183 -480 2217 -419Q2251 -357 2251 -264Q2251 -168 2215 -106Q2180 -45 2119 -15Q2057 14 1981 14ZM1985 -104Q2019 -104 2042 -121Q2065 -138 2076 -172Q2088 -206 2088 -254Q2088 -307 2075 -343Q2063 -379 2038 -398Q2014 -418 1978 -418Q1945 -418 1922 -401Q1899 -384 1887 -350Q1876 -316 1876 -266Q1876 -187 1904 -145Q1933 -104 1985 -104ZM2453 0V-711H2613V0ZM2916 14Q2837 14 2776 -17Q2716 -48 2682 -109Q2648 -171 2648 -264Q2648 -359 2682 -420Q2717 -482 2778 -512Q2839 -542 2917 -542Q2997 -542 3057 -511Q3118 -480 3152 -419Q3186 -357 3186 -264Q3186 -168 3150 -106Q3115 -45 3054 -15Q2992 14 2916 14ZM2920 -104Q2954 -104 2977 -121Q3000 -138 3011 -172Q3023 -206 3023 -254Q3023 -307 3010 -343Q2998 -379 2973 -398Q2949 -418 2913 -418Q2880 -418 2857 -401Q2834 -384 2822 -350Q2811 -316 2811 -266Q2811 -187 2839 -145Q2868 -104 2920 -104ZM3219 161V-292V-528H3355L3356 -372L3370 -371Q3380 -429 3403 -467Q3425 -505 3461 -523Q3496 -542 3544 -542Q3611 -542 3658 -509Q3706 -476 3731 -414Q3757 -351 3757 -263Q3757 -176 3732 -114Q3708 -52 3662 -19Q3615 14 3550 14Q3502 14 3468 -4Q3434 -22 3411 -59Q3388 -95 3375 -149H3359Q3365 -121 3370 -92Q3375 -63 3378 -35Q3381 -7 3381 19V161ZM3490 -116Q3522 -116 3544 -134Q3567 -153 3578 -186Q3590 -219 3590 -259Q3590 -303 3577 -336Q3565 -370 3542 -388Q3519 -407 3487 -407Q3462 -407 3442 -396Q3422 -385 3408 -365Q3394 -345 3387 -320Q3380 -295 3380 -266V-251Q3380 -227 3385 -207Q3391 -187 3401 -170Q3411 -153 3424 -141Q3438 -129 3455 -122Q3471 -116 3490 -116ZM4042 14Q3973 14 3921 -5Q3870 -24 3836 -60Q3802 -95 3785 -145Q3768 -194 3768 -254Q3768 -314 3784 -367Q3801 -419 3834 -458Q3867 -498 3917 -520Q3967 -542 4032 -542Q4097 -542 4145 -520Q4194 -498 4225 -458Q4255 -417 4268 -360Q4280 -304 4272 -234L3872 -230V-316L4167 -319L4125 -275Q4132 -324 4121 -355Q4110 -387 4087 -402Q4065 -417 4033 -417Q3997 -417 3972 -398Q3947 -379 3935 -344Q3923 -309 3923 -259Q3923 -177 3955 -140Q3987 -103 4042 -103Q4068 -103 4085 -110Q4102 -117 4113 -128Q4124 -140 4129 -155Q4135 -170 4137 -186L4280 -165Q4277 -130 4262 -98Q4248 -66 4220 -41Q4192 -15 4148 -1Q4105 14 4042 14ZM4534 14Q4481 14 4437 4Q4393 -6 4360 -26Q4328 -46 4309 -77Q4289 -108 4286 -149L4415 -185Q4420 -161 4436 -142Q4451 -123 4478 -112Q4505 -102 4543 -102Q4579 -102 4602 -113Q4624 -124 4624 -147Q4624 -162 4614 -171Q4603 -180 4579 -187Q4556 -195 4517 -203Q4474 -213 4434 -225Q4394 -236 4362 -255Q4331 -273 4312 -302Q4294 -331 4294 -374Q4294 -426 4321 -463Q4349 -500 4400 -521Q4452 -542 4524 -542Q4587 -542 4639 -524Q4690 -506 4722 -470Q4754 -434 4759 -378L4626 -347Q4625 -371 4611 -389Q4597 -407 4575 -416Q4552 -426 4521 -426Q4484 -426 4464 -413Q4444 -401 4444 -382Q4444 -366 4457 -356Q4470 -345 4496 -338Q4522 -331 4560 -322Q4597 -315 4635 -304Q4673 -293 4705 -275Q4736 -257 4755 -228Q4775 -199 4775 -154Q4775 -102 4747 -64Q4719 -27 4665 -6Q4612 14 4534 14Z"/><rect x="534.542" y="59.500" width="12.500" height="12.500" rx="1.500" fill="#F5C542"/><rect x="560.542" y="20" width="3" height="60" fill="#F5C542"/><path transform="translate(576.542 66) scale(0.046)" class="cml-tinta" d="M36 0V-163L292 -328Q310 -340 326 -354Q343 -368 356 -385Q369 -402 377 -422Q384 -441 384 -463Q384 -488 373 -505Q362 -523 341 -532Q321 -542 291 -542Q258 -542 236 -530Q215 -519 204 -499Q193 -480 190 -456Q187 -432 187 -407L34 -432Q29 -509 59 -563Q90 -617 150 -646Q210 -676 295 -676Q370 -676 427 -652Q483 -629 514 -584Q545 -539 545 -473Q545 -425 529 -386Q514 -347 488 -316Q462 -285 429 -261Q397 -236 364 -216L225 -135V-128L553 -132V0ZM875 14Q810 14 758 -9Q706 -32 670 -75Q633 -119 614 -182Q595 -245 595 -326Q595 -440 631 -517Q666 -594 730 -634Q795 -673 880 -673Q967 -673 1029 -634Q1092 -594 1126 -517Q1159 -441 1159 -330Q1159 -247 1139 -183Q1120 -119 1082 -75Q1045 -32 993 -9Q940 14 875 14ZM879 -113Q903 -113 924 -125Q945 -136 961 -161Q977 -185 986 -225Q995 -265 995 -322Q995 -396 981 -445Q967 -495 941 -521Q915 -546 877 -546Q846 -546 819 -525Q792 -504 776 -457Q760 -409 760 -329Q760 -272 769 -231Q778 -190 794 -165Q810 -139 832 -126Q853 -113 879 -113ZM1203 0V-163L1459 -328Q1477 -340 1493 -354Q1510 -368 1523 -385Q1536 -402 1544 -422Q1551 -441 1551 -463Q1551 -488 1540 -505Q1529 -523 1508 -532Q1488 -542 1458 -542Q1425 -542 1403 -530Q1382 -519 1371 -499Q1360 -480 1357 -456Q1354 -432 1354 -407L1201 -432Q1196 -509 1226 -563Q1257 -617 1317 -646Q1377 -676 1462 -676Q1537 -676 1594 -652Q1650 -629 1681 -584Q1712 -539 1712 -473Q1712 -425 1696 -386Q1681 -347 1655 -316Q1629 -285 1596 -261Q1564 -236 1531 -216L1392 -135V-128L1720 -132V0ZM1832 0Q1832 -67 1847 -136Q1862 -205 1893 -273Q1923 -341 1968 -404Q2014 -468 2074 -525V-532L1742 -529V-661H2220V-529Q2181 -490 2143 -432Q2106 -374 2076 -304Q2046 -234 2028 -156Q2011 -79 2011 0Z"/><metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTo0OTg4ZTRmMy1jOTc4LTRkMTUtYjFlMS03MDI1ZDk0MjkwNTcAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaInWbnH/nkjZr129NivNGdoAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDpjOGFhYmI3My1mZTZiLTQ2MjItYmEzOS1iZjdhY2JlY2NhMzJscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNoG37O4lHpCg8Tdlm6YXMH5AAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggvluOjjWY/JJSiHPndFtSlDYTlV7sjPFcoM69gqwJ7RSkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaDGJVnqK5t89Li+Wu0yFjzwAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIDZm0ObEIU79m6x7g9VsFykPSLvjC9UwYqZn5C76d111ZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GReaZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjQ5ODhlNGYzLWM5NzgtNGQxNS1iMWUxLTcwMjVkOTQyOTA1Ny9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOjgyY2FlNGJlLTdjNTMtNDgwMi04ZWQzLWY0ZjJkNDZiOWEzM3JjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCC+W46ONZj8klKIc+d0W1KUNhOVXuyM8Vygzr2CrAntFKJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFgguLQ+CmC0iNqW74mOORfz+rpWcnrhUERlVpXLx66bpe6iY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggVLgUxuPJF/i+H6pmPszSHT0216Ohx0gLT0ELueU5IWh0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQB4eUoXVUBLF0UfxIBfr9j8fSccPhjbJf/G00auf0Ogn5cpU0V14JIrDOBo2Dye5PsmJpI5h2XGho5N7YyzpKbo=</c2pa:manifest></metadata></svg></span><span id="credit-year" hidden></span></footer><script>
+const firebaseConfig = CMNuvem.config;
+const fitaEl=id=>document.getElementById(id);
+let estadoFita={provas:[]},acessoFita=null,dbFita=null,refFita=null,observadorFita=null,ligacaoFita=false,enviandoFita=false,autenticandoFita=false,sequenciaEstadoFita=0;
+const provaInicialFita=new URLSearchParams(location.search).get('prova') || '';let preselecionouFita=false;
+// O acesso pertence ao separador e à prova. A credencial persiste durante recargas e suspensão.
+function sessaoDaProva(servico){
+ const chave='cmcopia.sessao.'+servico;
+ let geracao=0,emCurso=false;
+ const administrador=c=>c&&(c.tipo==='administrador'||c.user==='admin'&&!c.tipo);
+ function credencial(data,p,conta){
+  const dono=(data.utilizadores||[]).find(c=>c.user===(p?.criador||'admin'));
+  if(!p||p.deleted||!dono?.pass||!conta?.pass||conta.user!==dono.user&&!administrador(conta))return null;
+  return {id:p.id,provaId:p.id,user:dono.user,pass:dono.pass,authVersion:Number(dono.authVersion||1),
+   operador:conta.user,segredo:conta.pass,versao:Number(conta.authVersion||1)};
+ }
+ function valida(data,p,a){
+  const atual=a&&credencial(data,p,(data.utilizadores||[]).find(c=>c.user===a.operador));
+  return !!atual&&Object.keys(atual).every(k=>atual[k]===a[k]);
+ }
+ async function assinatura(a,sal){
+  const bytes=new TextEncoder().encode(JSON.stringify([chave,sal,a.id,a.user,a.authVersion,a.pass,a.operador,a.versao,a.segredo]));
+  const hash=await crypto.subtle.digest('SHA-256',bytes);
+  return Array.from(new Uint8Array(hash),v=>v.toString(16).padStart(2,'0')).join('');
+ }
+ function sair(){geracao++;try{sessionStorage.removeItem(chave);}catch{}}
+ function iniciar(data,p,password){
+  const contas=data.utilizadores||[],dono=contas.find(c=>c.user===(p.criador||'admin'));
+  const a=credencial(data,p,dono?.pass===password?dono:contas.find(c=>administrador(c)&&c.pass===password));
+  if(!a)return null;
+  sair();const versao=geracao;
+  if(globalThis.crypto?.subtle){const sal=Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-');
+   assinatura(a,sal).then(hash=>{if(geracao===versao)sessionStorage.setItem(chave,JSON.stringify({id:p.id,operador:a.operador,sal,hash}));}).catch(()=>{});}
+  return a;
+ }
+ async function retomar(estado,aceitar){
+  if(emCurso)return;
+  try{
+   const guardado=JSON.parse(sessionStorage.getItem(chave)||'null');if(!guardado)return;
+   const data=estado(),p=data.provas?.find(p=>p.id===guardado.id);
+   if(!p||!data.utilizadores?.length)return;
+   const a=credencial(data,p,data.utilizadores.find(c=>c.user===guardado.operador)),versao=geracao;
+   emCurso=true;const hash=a&&await assinatura(a,guardado.sal);
+   if(geracao!==versao)return;
+   if(!a||guardado.hash!==hash){sair();return;}
+   const ultimo=estado();if(valida(ultimo,ultimo.provas?.find(p=>p.id===a.id),a))aceitar(a);
+  }catch{}finally{emCurso=false;}
+ }
+ return {iniciar,valida,retomar,sair};
+}
+const sessaoFita=sessaoDaProva('fita'+(provaInicialFita?'.'+provaInicialFita:''));
+function contaFita(data,proof){return (data.utilizadores || []).find(c=>c.user===(proof?.criador || 'admin'));}
+function acessoFitaValido(data=estadoFita,credencial=acessoFita){
+ const prova=(data.provas || []).find(p=>p.id===credencial?.provaId && !p.deleted),conta=contaFita(data,prova);
+ return sessaoFita.valida(data,prova,credencial);
+}
+function bloquearAcessoFita(mensagem=''){
+ sessaoFita.sair();acessoFita=null;fitaEl('fita-password').value='';fitaEl('fita-feedback').textContent='';fitaEl('fita-acesso-erro').textContent=mensagem;renderFita();
+}
+function alterarProvaFita(){sessaoFita.sair();if(acessoFita)bloquearAcessoFita();fitaEl('fita-acesso-erro').textContent='';}
+function atualizarEstadoFita(data){
+ if(!Array.isArray(data?.provas))return;estadoFita=data;sequenciaEstadoFita++;
+ if(!acessoFita&&!autenticandoFita)sessaoFita.retomar(()=>estadoFita,a=>{
+  if(acessoFita||autenticandoFita||fitaEl('fita-password').value)return;
+  acessoFita=a;renderFita();
+ });
+ if(acessoFita && !acessoFitaValido())bloquearAcessoFita('O acesso expirou. Introduza novamente a password da prova.');else renderFita();
+}
+function renderFita(){
+ const select=fitaEl('fita-prova'),prev=select.value,proofs=(estadoFita.provas || []).filter(p=>p.id && !p.deleted);select.replaceChildren();
+ const initial=document.createElement('option');initial.value='';initial.textContent=proofs.length?'Selecione uma prova':'Ainda não há provas disponíveis';select.append(initial);
+ for(const proof of proofs){const option=document.createElement('option');option.value=proof.id;option.textContent=proof.nome || 'Prova';select.append(option);}
+ const wanted=acessoFita?.provaId || prev || (!preselecionouFita?provaInicialFita:'');select.value=proofs.some(p=>p.id===wanted)?wanted:'';if(select.value===provaInicialFita && provaInicialFita)preselecionouFita=true;
+ const autorizado=acessoFitaValido();fitaEl('fita-acesso').hidden=autorizado;fitaEl('fita-app').hidden=!autorizado;fitaEl('fita-trocar').hidden=!autorizado;fitaEl('fita-entrar').disabled=!ligacaoFita || autenticandoFita;
+ fitaEl('fita-ligacao').textContent=ligacaoFita?'Ligado · atualizações automáticas':'Sem ligação · a aguardar sincronização';
+ const proof=(estadoFita.provas || []).find(p=>p.id===acessoFita?.provaId),rows=autorizado?CMFita.pendentes(proof):[],row=rows[0];
+ fitaEl('fita-pendentes').textContent=rows.length+' chegada'+(rows.length===1?' por validar':'s por validar');fitaEl('fita-cartao').hidden=!row;fitaEl('fita-vazio').hidden=!autorizado || !!row;
+ fitaEl('fita-dorsal').textContent=row?.dorsal || '';fitaEl('fita-escalao').textContent=row?.escalao || '';fitaEl('fita-numero').textContent=row?row.fitas || 'Sem fitas':'';
+ fitaEl('fita-desclassificar').hidden=!row?.fitas;for(const id of ['fita-validar','fita-desclassificar'])fitaEl(id).disabled=!row || !ligacaoFita || enviandoFita;
+}
+async function validarAcessoFita(event){
+ event?.preventDefault();if(autenticandoFita || !refFita || !ligacaoFita)return;const provaId=fitaEl('fita-prova').value,password=fitaEl('fita-password').value;
+ if(!provaId){fitaEl('fita-acesso-erro').textContent='Selecione uma prova.';return;}autenticandoFita=true;renderFita();
+ try{
+  const snapshot=await refFita.get({source:'server'});if(!snapshot.exists)throw Error('Não existem dados da prova.');const data=snapshot.data(),proof=(data.provas || []).find(p=>p.id===provaId && !p.deleted),conta=contaFita(data,proof);
+  if(!proof || !conta || !conta.pass || (conta.pass!==password&&!cmAdminComPassword(data,password)))throw Error('Password incorreta ou prova indisponível.');if(fitaEl('fita-prova').value!==provaId)return;
+  acessoFita=sessaoFita.iniciar(data,proof,password);fitaEl('fita-password').value='';fitaEl('fita-acesso-erro').textContent='';atualizarEstadoFita(data);
+ }catch(error){fitaEl('fita-acesso-erro').textContent=error.message || 'Não foi possível aceder à prova.';fitaEl('fita-password').value='';}
+ finally{autenticandoFita=false;renderFita();}
+}
+async function responderFita(acao){
+ if(enviandoFita || !ligacaoFita || !dbFita || !acessoFitaValido())return;const credencial=acessoFita,proof=(estadoFita.provas || []).find(p=>p.id===credencial.provaId),row=CMFita.pendentes(proof)[0];if(!row || acao==='desclassificar' && !row.fitas)return;
+ enviandoFita=true;renderFita();const geracao=sequenciaEstadoFita,operacao=globalThis.crypto?.randomUUID?.() || Date.now().toString(36)+'-'+Math.random().toString(36).slice(2);
+ try{
+  const outcome=await dbFita.runTransaction(async tx=>{
+   const snapshot=await tx.get(refFita);if(!snapshot.exists)throw Error('A prova já não está disponível.');const data=snapshot.data();
+   if(acessoFita!==credencial || !acessoFitaValido(data,credencial)){const error=Error('O acesso expirou. Introduza novamente a password da prova.');error.code='fita-auth';throw error;}
+   const p=data.provas.find(p=>p.id===credencial.provaId),result=CMFita.decidir(p,row.id,acao,{origem:'fita',esperada:row.revisao,operacao});if(result.changed)tx.set(refFita,data);return {data,changed:result.changed};
+  });
+  if(acessoFita===credencial){if(geracao===sequenciaEstadoFita)atualizarEstadoFita(outcome.data);fitaEl('fita-feedback').className=acao==='desclassificar'?'error':'success';fitaEl('fita-feedback').textContent=outcome.changed?'Dorsal '+row.dorsal+(acao==='desclassificar'?' desclassificado.':' validado.'):'Esta chegada já foi tratada.';}
+ }catch(error){if(acessoFita===credencial){if(error.code==='fita-auth')bloquearAcessoFita(error.message);else{fitaEl('fita-feedback').className='error';fitaEl('fita-feedback').textContent=error.message || 'Não foi possível guardar. Volte a tentar quando tiver ligação.';}}}
+ finally{enviandoFita=false;renderFita();}
+}
+function ligarFita(){
+ if(typeof firebase==='undefined'){fitaEl('fita-ligacao').textContent='A recuperar ligação…';setTimeout(ligarFita,5000);return;}
+ try{
+  if(!firebase.apps.length)CMNuvem.iniciar();dbFita=CMNuvem.base();if(!refFita){try{dbFita.settings({experimentalForceLongPolling:true});}catch{}refFita=CMNuvem.ref(dbFita,'estadoGlobal');}
+  if(!observadorFita)observadorFita=escutarDadosAutomaticosCM(refFita,snapshot=>{ligacaoFita=!snapshot.metadata?.fromCache;if(snapshot.exists)atualizarEstadoFita(snapshot.data());else atualizarEstadoFita({provas:[]});renderFita();},()=>{ligacaoFita=false;renderFita();});else observadorFita.revalidar();
+ }catch{ligacaoFita=false;renderFita();setTimeout(ligarFita,5000);}
+}
+window.addEventListener('DOMContentLoaded',ligarFita);window.addEventListener('offline',()=>{ligacaoFita=false;renderFita();});
+
+</script><script id="cm-visual-ui">
+/* Camada de apresentação. Usa os comandos existentes sem substituir a lógica dos dados. */
+window.CMVisual=(()=>{
+ const $=(s,root=document)=>root.querySelector(s),all=(s,root=document)=>[...root.querySelectorAll(s)];
+ const flag='<svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4m0 1c5-5 9 4 15-1v11c-6 5-10-4-15 1"/><path d="M10 4v11m5-10v11M5 10c5-5 9 4 15-1"/></svg>';
+ function mark(){const div=document.createElement('div');div.className='visual-brand-mark';div.innerHTML=flag;div.setAttribute('aria-hidden','true');return div;}
+ function element(tag,cls,text){const e=document.createElement(tag);if(cls)e.className=cls;if(text)e.textContent=text;return e;}
+ function rename(selector,text){const e=$(selector);if(e)e.textContent=text;}
+ function fold(node,title,description){
+  if(!node)return null;const details=element('details','visual-fold'),summary=element('summary','',title);
+  if(description)summary.append(element('span','visual-fold-description',description));details.append(summary);node.before(details);details.append(node);
+  details.addEventListener('toggle',()=>{if(details.open){window.dispatchEvent(new Event('resize'));if($('#editor-consent-preview',node))window.atualizarPreviewConsentimentos?.();}});
+  return details;
+ }
+ function jump(node){if(!node)return;for(let p=node.parentElement;p;p=p.parentElement)if(p.tagName==='DETAILS')p.open=true;if(node.tagName==='DETAILS')node.open=true;node.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'});}
+ function action(text,fn,cls='btn btn-secondary'){const b=element('button',cls,text);b.type='button';b.addEventListener('click',fn);return b;}
+ function tools(items,cls,label){const d=element('details','visual-tools-menu '+(cls||'')),s=element('summary','',label||'Mais opções'),box=element('div','visual-tools-items');d.append(s,box);items.filter(Boolean).forEach(n=>box.append(n));box.addEventListener('click',e=>{if(e.target.closest('button,a'))d.open=false;});return d;}
+ function openTab(id){const b=$('#btn-'+id);if(b&&!b.disabled)window.mostrarTab(id,b);}
+ let refreshPending=false;
+ function schedule(){if(refreshPending)return;refreshPending=true;requestAnimationFrame(()=>{refreshPending=false;refresh();});}
+ function refresh(){
+  if(!document.body.classList.contains('visual-gestao'))return;
+  all('.tab-btn').forEach(b=>{const selected=b.classList.contains('active');b.setAttribute('aria-selected',String(selected));b.tabIndex=selected?0:-1;});
+  const p=typeof currentProva==='undefined'?null:currentProva,allowed=p&&typeof podeAcederProva==='function'&&podeAcederProva(p);
+  const alunos=allowed?(p.participantes||[]):[],ativos=alunos.filter(a=>a.ativo!==false&&!a.voluntario),corridas=Object.keys(p?.escaloesConfig||{}).filter(id=>p.escaloesConfig[id].ativo&&ativos.some(a=>a.escalaoId===id));
+  const valores={alunos:alunos.length,consentimentos:alunos.filter(a=>a.consentimento?.resposta==='SIM'||a.consentimento?.resposta==='NAO').length,corridas:allowed?corridas.length:0,meta:allowed?(p.resultados||[]).filter(r=>!r.desistencia&&!r.desqualificado&&!r.voluntario).length:0};
+  // O formato dos consentimentos é obtido pelo mesmo estado já apresentado na tabela.
+  if(allowed&&typeof CMConsentimento!=='undefined'&&typeof CMConsentimento.obter==='function')valores.consentimentos=alunos.filter(a=>CMConsentimento.obter(p,a)?.resposta).length;
+  for(const [key,value] of Object.entries(valores)){const e=$('[data-visual-stat="'+key+'"]');if(e&&e.textContent!==String(value))e.textContent=value;}
+  const empty=$('#visual-empty-athletes'),list=$('#preview-section');if(empty)empty.hidden=!!(list&&getComputedStyle(list).display!=='none');
+  const overview=$('#visual-primary-overview');if(overview)overview.textContent=alunos.length?'Gerir atletas e dorsais':'Importar alunos';
+ }
+ function gestao(){
+  const labels=[['provas','Prova e definições','Começar e organizar'],['consentimentos','Consentimentos','Autorizações das famílias'],['dorsais','Atletas e dorsais','Inscrever e preparar'],['cronometragem','Cronometragem','Partidas e chegadas'],['certificados','Certificados e pódio','Reconhecer e imprimir']];
+  const nav=$('nav.tabs'),aside=element('aside','visual-sidebar');nav.before(aside);aside.append(element('div','visual-sidebar-label','Organização da prova'),nav);
+  labels.forEach(([id,label,sub],i)=>{
+   const b=$('#btn-tab-'+id);b.replaceChildren(element('span','visual-step-number',String(i+1)));const caption=element('span','visual-step-label',label);caption.append(element('small','',sub));b.append(caption);b.setAttribute('role','tab');b.setAttribute('aria-controls','tab-'+id);
+   const panel=$('#tab-'+id);panel.setAttribute('role','tabpanel');panel.setAttribute('aria-labelledby',b.id);
+   b.addEventListener('keydown',event=>{if(!['ArrowDown','ArrowUp','ArrowRight','ArrowLeft','Home','End'].includes(event.key))return;event.preventDefault();const active=all('.tab-btn').filter(n=>!n.disabled);let index=active.indexOf(b);index=event.key==='Home'?0:event.key==='End'?active.length-1:(index+(['ArrowDown','ArrowRight'].includes(event.key)?1:-1)+active.length)%active.length;active[index].click();active[index].focus();});
+  });
+  const links=element('div','visual-sidebar-links');
+  for(const [name,url] of [['Leitor de dorsais','leitor.html'],['Leitor de consentimentos','consentimentos.html'],['Todas as aplicações','index.html']]){const a=element('a','',name+' ↗');a.href=url;a.target='_blank';a.rel='noopener';links.append(a);}aside.append(links);
+  const brand=$('.brand-badge');brand.prepend(mark());rename('.brand-text-title','Corta-Mato');rename('.brand-text-sub','Organização escolar');
+  const backups=$('.backup-controls'),items=all(':scope > button',backups),account=items.find(b=>b.id==='btn-menu-utilizadores');
+  items.forEach(b=>{if(b.textContent.includes('Backup'))b.textContent='Exportar cópia de segurança';else if(b.textContent.includes('Importar'))b.textContent='Restaurar cópia de segurança';else if(b===account)b.textContent='Contas e utilizadores';else if(b.textContent.includes('Sair'))b.textContent='Terminar sessão';});
+  backups.append(tools(items,'','Conta e opções'));
+  rename('#btn-partilhar-resultados','Partilhar resultados');
+  const live=$('.backup-controls>a');if(live)live.textContent='Quadro ao vivo ↗';
+  const selector=$('.prova-selector'),eventButtons=all(':scope > button',selector),newButton=eventButtons.find(b=>b.getAttribute('onclick')?.includes('NovaProva'));
+  if(newButton)newButton.textContent='+ Nova prova';
+  const eventActions=eventButtons.filter(b=>b!==newButton);eventActions.forEach(b=>b.textContent=b.id==='btn-duplicar-prova'?'Duplicar para teste':b.getAttribute('onclick')?.includes('eliminar')?'Eliminar prova':'Editar definições');
+  selector.append(tools(eventActions,'visual-event-menu','Opções da prova'));
+  $('#provas-dropdown').setAttribute('aria-label','Prova selecionada');
+  const share=$('.partilha-top-controls');if(share){const mobile=element('div','visual-mobile-share');mobile.style.display='none';const proxy=action('Partilhar resultados',()=>$('#btn-partilhar-resultados').click());mobile.append(proxy);$('.app-header').append(mobile);}
+  const headings={provas:['Visão geral','Prepare a atividade, acompanhe os inscritos e avance pelas etapas da prova.'],consentimentos:['Consentimentos','Prepare os documentos e acompanhe as respostas das famílias.'],dorsais:['Atletas e dorsais','Consulte os alunos, importe inscrições e prepare os dorsais.'],cronometragem:['Cronometragem','Controle as partidas por escalão e registe as chegadas à meta.'],certificados:['Certificados e pódio','Imprima por prova concluída ou escolha os certificados que pretende emitir.']};
+  labels.forEach(([id],i)=>{const head=element('div','visual-section-heading'),content=element('div');content.append(element('div','visual-kicker','Etapa '+(i+1)+' de 5'),element('h1','',headings[id][0]),element('p','',headings[id][1]));head.append(content);$('#tab-'+id).prepend(head);});
+  // O seletor da prova permanece no cabeçalho; guarda-se o antigo nó para compatibilidade.
+  const overview=$('#tab-provas'),oldBox=$(':scope > .box',overview),oldSelect=$('#provas-dropdown-interno');const hidden=element('div');hidden.hidden=true;hidden.append(oldSelect);oldBox.replaceWith(hidden);
+  const stats=element('div','visual-overview-stats');for(const [key,label] of [['alunos','Alunos inscritos'],['consentimentos','Consentimentos recebidos'],['corridas','Escalões com inscritos'],['meta','Chegadas à meta']]){const card=element('div','visual-overview-stat'),value=element('strong','','0');value.dataset.visualStat=key;card.append(value,element('span','',label));stats.append(card);}overview.append(stats);
+  const primary=element('div','visual-actionbar'),importBtn=action('Importar alunos',()=>{if(typeof currentProva==='undefined'||!currentProva){window.abrirModalNovaProva();return;}openTab('tab-dorsais');jump($('#'+(currentProva.participantes?.length?'preview-section':'visual-importar')));},'btn btn-primary');importBtn.id='visual-primary-overview';primary.append(importBtn);overview.append(primary);
+  const journey=element('div','visual-journey');
+  for(const [n,title,desc,target,button] of [[1,'Preparar a atividade','Confirme a data, os escalões, as distâncias e as fitas de cada corrida.',null,'Editar definições'],[2,'Recolher consentimentos','Imprima os documentos e use o leitor para registar as respostas.','consentimentos','Abrir consentimentos'],[3,'Inscrever e equipar','Importe alunos, confirme a lista e imprima os dorsais.','dorsais','Gerir atletas'],[4,'Acompanhar a prova','Controle as partidas e registe voltas, chegadas e desistências.','cronometragem','Abrir cronometragem'],[5,'Emitir certificados','Cada escalão concluído tem um atalho para imprimir a classificação.','certificados','Abrir certificados']]){const card=element('article','visual-journey-card'),content=element('div');card.append(element('span','visual-step-number',String(n)),content);content.append(element('h3','',title),element('p','',desc),action(button,()=>target?openTab('tab-'+target):(typeof currentProva!=='undefined'&&currentProva?window.abrirModalEditarProva():window.abrirModalNovaProva())));journey.append(card);}overview.append(journey,element('p','visual-overview-help','Os dados são atualizados automaticamente entre os dispositivos. O estado da ligação aparece no topo.'));
+  const athlete=$('#tab-dorsais'),boxes=all(':scope > .box',athlete),[numbering,importBox,design,manual,list]=boxes;
+  const bar=element('div','visual-actionbar');bar.append(action('Importar CSV',()=>jump($('#visual-importar'))),action('+ Adicionar aluno',()=>{jump($('#visual-adicionar'));$('#man-nome')?.focus({preventScroll:true});}),action('Numeração e ordem',()=>jump($('#visual-numeracao'))),action('Personalizar dorsal',()=>jump($('#visual-desenho'))));$('.kpi-atletas').after(bar);
+  const empty=element('div','visual-empty');empty.id='visual-empty-athletes';empty.append(element('h3','','A lista de atletas começa aqui'),element('p','','Importe o ficheiro CSV da turma ou adicione um aluno manualmente.'),action('Importar alunos',()=>jump($('#visual-importar')),'btn btn-primary'));bar.after(empty);empty.after(list);
+  const distribution=$('.distribuicao-dorsais');if(distribution)numbering.append(distribution);
+  all('button',list).filter(b=>b.getAttribute('onclick')?.startsWith('gerarNumeracaoDorsais')).forEach(b=>b.remove());
+  const listHeading=$('h3',list);listHeading.firstChild.textContent='Participantes inscritos (';
+  for(const [node,id,title,desc] of [[importBox,'visual-importar','Importar alunos por CSV','Carregamento e correspondência de colunas'],[manual,'visual-adicionar','Adicionar aluno manualmente','Uma inscrição de cada vez'],[numbering,'visual-numeracao','Numeração e ordem dos dorsais','Definir critérios e atribuir'],[design,'visual-desenho','Personalizar o dorsal','Fundo, elementos e modelos']]){athlete.append(node);const d=fold(node,title,desc);d.id=id;}
+  const consentEditor=$('.consent-editor-panel');fold(consentEditor,'Personalizar o documento de consentimento','Texto, desenho e modelos');
+  const certs=$('#tab-certificados'),certBoxes=all(':scope > .box',certs),mass=certBoxes.find(b=>$('#cert-tipo',b)),editor=certBoxes.find(b=>$('.cert-editor-panel',b)),logos=certBoxes.find(b=>$('#cert-logo-input',b));
+  if(mass){$('.visual-section-heading',certs).after(mass);rename('#tab-certificados .box>h3','Imprimir certificados');}
+  fold(editor,'Personalizar certificados','Um tipo de certificado de cada vez');fold(logos,'Logótipos dos certificados','Imagens da escola e parceiros');
+  for(const details of all('.editor-layer-grid,.editor-align-grid'))if(details.parentElement.tagName==='DETAILS')details.parentElement.open=false;
+  rename('.races-cockpit-toolbar h3','Partidas por escalão');const raceHint=$('.races-cockpit-toolbar h3+span');if(raceHint)raceHint.textContent='Inicie cada escalão ou selecione vários para uma partida em conjunto.';
+  const login=$('.login-card');if(login){login.prepend(mark());rename('.login-card h2','Bem-vindo ao Corta-Mato');const description=$('.login-card>p');if(description)description.textContent='Entre na sua conta para organizar e acompanhar as provas.';const help=all(':scope>div',login).find(n=>n.textContent.includes('Credenciais de Acesso'));if(help){const d=document.createElement('details');d.append(element('summary','','Ajuda no primeiro acesso'));help.before(d);d.append(help);}}
+  const header=$('#top-bar-sticky');new ResizeObserver(()=>{document.body.style.setProperty('--visual-top-height',Math.ceil(header.getBoundingClientRect().height)+'px');}).observe(header);
+  if(list)new MutationObserver(schedule).observe(list,{attributes:true,attributeFilter:['style']});
+  for(const fn of ['mostrarTab','selecionarProva','aplicarEstadoRemoto','atualizarTabelaParticipantes','atualizarDisplayArranque','verificarTabs'])if(typeof window[fn]==='function'){const original=window[fn];window[fn]=function(...args){const value=original.apply(this,args);schedule();return value;};}
+  refresh();
+ }
+ function step(panel,n,text){if(panel&&!$('.visual-reader-step',panel)){const p=element('div','visual-reader-step',text);p.dataset.step=n;panel.prepend(p);}}
+ function readers(){
+  const header=$('main>header');if(header){header.prepend(mark());const home=element('a','visual-reader-home','Aplicações ↗');home.href='index.html';home.target='_blank';home.rel='noopener';header.append(home);}
+  if(document.body.classList.contains('visual-dorsais')){
+   const proof=$('#proof')?.closest('.panel'),camera=$('#camera')?.closest('.panel'),manual=$('#manual')?.closest('.panel'),history=$('#history')?.closest('.panel');
+   proof?.classList.add('visual-reader-proof');camera?.classList.add('visual-reader-camera');manual?.classList.add('visual-reader-manual');history?.classList.add('visual-reader-history');
+   step(proof,1,'Escolher a prova');step(camera,2,'Ler os dorsais');step(manual,3,'Registo manual');step(history,4,'Confirmar os registos');
+   rename('#reader-password-title','Aceder ao leitor de dorsais');
+  }else if(document.body.classList.contains('visual-consentimentos')){
+   const app=$('#reader-app'),sections=all(':scope>.panel',app);sections[0]?.classList.add('visual-reader-proof');sections[1]?.classList.add('visual-class-selectors');sections[2]?.classList.add('visual-reader-camera');$('#history')?.closest('.panel').classList.add('visual-reader-history');
+   step(sections[1],1,'Selecionar a turma');step(sections[2],2,'Ler as respostas');step($('#class-missing-panel'),3,'Acompanhar as faltas');
+   const hint=$('.hint',sections[2]);if(hint)hint.textContent='Enquadre o QR e as caixas SIM / NÃO. O sinal verde confirma a leitura: pode apresentar o documento seguinte. Se a resposta não for clara, confirme-a no ecrã. Para NÃO, indique sempre o motivo.';
+  }else{
+   $('#fita-acesso')?.classList.add('visual-reader-login');step($('#fita-acesso'),1,'Acesso à prova');step($('#fita-cartao'),2,'Conferir e validar');
+   rename('#fita-validar','✓ Validar atleta');$('#fita-desclassificar')?.setAttribute('aria-label','Desclassificar este atleta');
+  }
+ }
+ function passwords(){all('input[type=password]').filter(n=>!n.closest('.accounts-register')&&!n.closest('#tabela-utilizadores')).forEach(input=>{
+  if(input.parentElement.classList.contains('visual-password-wrap'))return;const wrap=element('div','visual-password-wrap');input.before(wrap);wrap.append(input);const button=action('Mostrar',()=>{const show=input.type==='password';input.type=show?'text':'password';button.textContent=show?'Ocultar':'Mostrar';button.setAttribute('aria-pressed',String(show));button.setAttribute('aria-label',(show?'Ocultar':'Mostrar')+' palavra-passe');},'visual-password-toggle');button.setAttribute('aria-pressed','false');button.setAttribute('aria-label','Mostrar palavra-passe');wrap.append(button);
+ });}
+ function access(){
+  const main=$('main');if(main){main.id ||= 'visual-conteudo';main.tabIndex=-1;const skip=element('a','visual-skip','Saltar para o conteúdo');skip.href='#'+main.id;document.body.prepend(skip);}
+  all('button:not([aria-label])').forEach(b=>{if(b.title)b.setAttribute('aria-label',b.title);});
+  const names={'search-participantes':'Procurar aluno','filter-ano':'Filtrar por ano','filter-turma':'Filtrar por turma','search-resultados':'Procurar nas classificações','filtro-escalao-resultados':'Filtrar classificações por escalão','select-prova-quadro':'Selecionar prova','consent-ano':'Filtrar ano dos consentimentos','consent-turma':'Filtrar turma dos consentimentos'};
+  for(const [id,label]of Object.entries(names))$('#'+id)?.setAttribute('aria-label',label);
+  document.addEventListener('click',e=>all('.visual-tools-menu[open]').forEach(d=>{if(!d.contains(e.target))d.open=false;}));
+  document.addEventListener('keydown',event=>{
+   if(event.key==='Escape')all('.visual-tools-menu[open]').forEach(d=>{d.open=false;$('summary',d).focus();});
+   if(event.key!=='Tab')return;const dialogs=all('.modal-overlay,[role=dialog],#login-overlay').filter(n=>!n.hidden&&getComputedStyle(n).display!=='none'&&n.getBoundingClientRect().height>0);const dialog=dialogs.sort((a,b)=>(Number(getComputedStyle(a).zIndex)||0)-(Number(getComputedStyle(b).zIndex)||0)).at(-1);if(!dialog)return;
+   const focusable=all('button,input,select,textarea,a[href],[tabindex="0"]',dialog).filter(n=>!n.disabled&&n.type!=='hidden'&&n.getClientRects().length);if(!focusable.length)return;const first=focusable[0],last=focusable.at(-1);if(event.shiftKey&&(document.activeElement===first||!dialog.contains(document.activeElement))){event.preventDefault();last.focus();}else if(!event.shiftKey&&(document.activeElement===last||!dialog.contains(document.activeElement))){event.preventDefault();first.focus();}
+  });
+ }
+ let started=false;
+ function iniciar(){if(started||!document.body)return;started=true;
+  if(document.body.classList.contains('visual-gestao'))gestao();else if(document.body.classList.contains('visual-reader'))readers();else{
+   rename('.brand-sub','Corta-Mato · Classificações ao vivo');rename('.live-tag>span:last-child','Em direto');
+   const badge=$('.brand-badge-box');if(badge){badge.textContent='';badge.append(mark());}
+  }
+  all('footer').forEach(f=>f.classList.add('visual-footer'));passwords();access();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',iniciar);else iniciar();
+ return {iniciar,atualizar:schedule};
+})();
+
+</script>
+<script id="cm-visual-refinado">
+window.CMVisualRefinado=(()=>{
+ const $=(s,r=document)=>r.querySelector(s),all=(s,r=document)=>[...r.querySelectorAll(s)];
+ const paths={
+  flag:'M5 21V3m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0',
+  grid:'M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z',
+  settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z',
+  users:'M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m13-13a4 4 0 0 1 0 8m5 5v-2a4 4 0 0 0-3-3M9 3a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+  document:'M14 2H5a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2V9zM14 2v7h7M7 13h10M7 17h7',
+  timer:'M9 2h6m-3 0v3m6 2 2-2M12 9v5l3 2M12 5a8 8 0 1 0 0 16 8 8 0 0 0 0-16',
+  award:'M8 14 6 22l6-3 6 3-2-8M12 2a7 7 0 1 0 0 14 7 7 0 0 0 0-14',
+  plus:'M12 5v14M5 12h14',edit:'M14 5 19 10M4 20l5-1L21 7a2 2 0 0 0-4-4L5 15z',
+  trash:'M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7',
+  copy:'M9 9h12v12H9zM5 15H3V3h12v2',download:'M12 3v12m-5-5 5 5 5-5M4 16v5h16v-5',
+  upload:'M12 16V4m-5 5 5-5 5 5M4 16v5h16v-5',print:'M6 8V3h12v5M6 17H3V9h18v8h-3M6 14h12v7H6zM17 11h1',
+  camera:'M3 7h4l2-3h6l2 3h4v14H3zM12 10a4 4 0 1 0 0 8 4 4 0 0 0 0-8',
+  qr:'M3 3h6v6H3zM15 3h6v6h-6zM3 15h6v6H3zM15 15h2v2h-2zM19 15h2v6h-6v-2M3 12h7m2-9v9h9m-9 3v6',
+  screen:'M3 3h18v14H3zM8 21h8m-4-4v4',share:'M18 3a3 3 0 1 0 0 6 3 3 0 0 0 0-6M6 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6m12 6a3 3 0 1 0 0 6 3 3 0 0 0 0-6M9 10l6-3m-6 7 6 3',
+  check:'M5 12l4 4L19 6',x:'M6 6l12 12M6 18 18 6',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
+  eyeOff:'M3 3l18 18M10 5h2c6 0 10 7 10 7a24 24 0 0 1-4 5M6 6a22 22 0 0 0-4 6s4 7 10 7c2 0 4-1 5-2',
+  arrow:'M5 12h14m-5-5 5 5-5 5',exit:'M9 5H3v14h6m5-7h8m-4-4 4 4-4 4',
+  lock:'M6 10h12v11H6zM8 10V6a4 4 0 0 1 8 0v4',image:'M3 3h18v18H3zM3 16l5-5 5 5 3-3 5 5M15 7h1',
+  palette:'M12 3a9 9 0 1 0 0 18h1a2 2 0 0 0 1-4 2 2 0 0 1 1-4h3a3 3 0 0 0 3-3c0-4-4-7-9-7M7 8h.01M12 6h.01M17 8h.01M6 13h.01',
+  sort:'M6 3v18m-3-3 3 3 3-3M13 5h8m-8 7h5m-5 7h2',save:'M4 3h13l4 4v14H3V3zM7 3v6h9V3M7 21v-7h10v7',
+  undo:'M9 4 4 9l5 5M4 9h10a6 6 0 0 1 0 12',redo:'M15 4l5 5-5 5M20 9H10a6 6 0 0 0 0 12',
+  layers:'M12 2 2 7l10 5 10-5zM2 12l10 5 10-5M2 17l10 5 10-5',
+  align:'M4 3v18M8 5h12v4H8zM8 15h8v4H8z',search:'M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14m5 12 6 6',
+  folder:'M3 5h7l2 3h9v13H3z',mail:'M3 5h18v14H3zM3 5l9 8 9-8',refresh:'M20 7a8 8 0 1 0 0 10M20 3v5h-5',
+  play:'M7 3v18l14-9z',stop:'M5 5h14v14H5z',help:'M9 9a3 3 0 1 1 5 2l-2 2m0 4h.01M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20',
+  more:'M5 12h.01M12 12h.01M19 12h.01',bold:'M6 3h7a4 4 0 0 1 0 8H6zM6 11h8a5 5 0 0 1 0 10H6z',italic:'M11 3h9M4 21h9M16 3 8 21'
+ };
+ function icon(name){const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');svg.setAttribute('viewBox','0 0 24 24');svg.setAttribute('class','visual-icon');svg.setAttribute('aria-hidden','true');svg.setAttribute('focusable','false');const p=document.createElementNS(svg.namespaceURI,'path');p.setAttribute('d',paths[name]||paths.arrow);svg.append(p);return svg;}
+ function make(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text)n.textContent=text;return n;}
+ function nameOf(button){const s=button.dataset.visualIcon;if(s)return s;if(button.classList.contains('cert-escalao-concluido'))return 'print';const value=(button.textContent+' '+(button.title||'')+' '+(button.getAttribute('aria-label')||'')).toLocaleLowerCase('pt-PT');
+  if(/eliminar|remover|limpar todos|limpar registo/.test(value))return 'trash';if(/ocultar/.test(value))return 'eyeOff';if(/mostrar/.test(value))return 'eye';
+  if(/password|palavra-passe|aceder|entrar/.test(value))return 'lock';if(/imprim/.test(value))return 'print';if(/desclassificar|cancelar|fechar|desativar/.test(value))return 'x';
+  if(/partilhar|link externo/.test(value))return 'share';if(/quadro ao vivo|ver resultados|ecrã inteiro|ecrã|projetor/.test(value))return 'screen';if(/câmara|camara|fotografia/.test(value))return /parar|desligar/.test(value)?'stop':'camera';
+  if(/refazer/.test(value))return 'redo';if(/anular/.test(value))return 'undo';if(/guardar|gravar/.test(value))return 'save';if(/nova prova|adicionar/.test(value))return /imagem/.test(value)?'image':'plus';
+  if(/importar.*csv|importar aluno/.test(value))return 'upload';if(/exportar|cópia de segurança/.test(value))return /restaurar/.test(value)?'upload':'download';if(/restaurar|repor|reiniciar|reabrir|reverter|voltar a enviar|repetir/.test(value))return 'refresh';
+  if(/duplicar|copiar/.test(value))return 'copy';if(/numeração|numeracao|distribuir|critérios/.test(value))return 'sort';if(/alinhar|esquerda|direita|centro|vertical|horizontal|topo|base/.test(value))return 'align';
+  if(/frente|trás|plano|camada|fundo/.test(value))return /escolher|imagem|retirar/.test(value)?'image':'layers';if(/imagem|logótipo|logotipo/.test(value))return 'image';if(/negrito/.test(value))return 'bold';if(/itálico|italico/.test(value))return 'italic';
+  if(/editar|personalizar|desenho/.test(value))return 'palette';if(/contas|utilizadores/.test(value))return 'users';if(/sair|terminar sessão/.test(value))return 'exit';if(/validar|confirmar|aplicar|ativar/.test(value))return 'check';if(/modelos|modelo/.test(value))return 'folder';if(/justificação|email/.test(value))return 'mail';if(/iniciar|partida/.test(value))return 'play';if(/terminar|parar/.test(value))return 'stop';if(/dorsais|dorsal/.test(value))return 'qr';if(/ajuda|utilizar/.test(value))return 'help';if(/opções|velocidade/.test(value))return 'settings';return null;
+ }
+ const ignored='#print-area,[data-editor-elemento],.dorsal,.cert-page,.consent-page,.visual-step-number,.visual-step-label,.cmp-percurso';
+ function decorate(button){
+  if(!button?.matches?.('button,.btn,summary')||button.closest(ignored)||button.classList.contains('tab-btn'))return;
+  if($('svg:not(.visual-icon)',button))return;
+  if(button.classList.contains('visual-top-only')&&!$(':scope>.visual-button-label',button)){const label=make('span','visual-button-label');for(const child of [...button.childNodes])if(!(child.nodeType===1&&child.classList.contains('visual-icon')))label.append(child);button.append(label);}
+  const name=nameOf(button);if(!name)return;
+  const old=$(':scope>svg.visual-icon',button);if(old){if(old.dataset.iconName!==name){const next=icon(name);next.dataset.iconName=name;old.replaceWith(next);}return;}
+  const walker=document.createTreeWalker(button,NodeFilter.SHOW_TEXT);let first;while((first=walker.nextNode()))if(first.textContent.trim()){first.textContent=first.textContent.replace(/^[\s\p{Extended_Pictographic}\uFE0F\u200D]+/u,'').replace(/^\+\s*/,'');break;}
+  const svg=icon(name);svg.dataset.iconName=name;button.prepend(svg);button.classList.add('visual-icon-action');
+ }
+ function decorateAll(root=document){if(root.matches?.('button,.btn,summary'))decorate(root);all('button,.btn,summary',root).forEach(decorate);}
+ function topButton(button,label){if(!button)return;button.classList.add('visual-top-only');button.title ||= label;button.setAttribute('aria-label',label);const span=make('span','visual-button-label');while(button.firstChild)span.append(button.firstChild);button.append(span);decorate(button);}
+ const stageIcons={provas:'grid',consentimentos:'document',dorsais:'users',cronometragem:'timer',certificados:'award'};
+ let pending=false;
+ function schedule(){if(pending)return;pending=true;requestAnimationFrame(()=>{pending=false;update();});}
+ function update(){
+  if(!document.body.classList.contains('visual-gestao'))return;
+  const current=$('.tab-content.active'),stage=current?.id.replace('tab-','')||'provas';document.body.dataset.visualSection=stage;
+  const nav=$('#visual-stage-select');if(nav){nav.value='tab-'+stage;for(const o of nav.options)o.disabled=!!$('#btn-'+o.value)?.disabled;}
+  const p=typeof currentProva==='undefined'?null:currentProva,allowed=p&&typeof podeAcederProva==='function'&&podeAcederProva(p),alunos=allowed?(p.participantes||[]):[],ativos=alunos.filter(a=>a.ativo!==false&&!a.voluntario),configs=allowed?Object.entries(p.escaloesConfig||{}).filter(([id,c])=>c.ativo&&ativos.some(a=>a.escalaoId===id)):[];
+  const received=alunos.filter(a=>['SIM','NAO'].includes(a.consentimento?.resposta)).length;
+  const rows=[['prova',!!(allowed&&p.nome&&p.dataProva),allowed?'Data e escalões definidos':'Selecione ou crie uma prova'],['atletas',alunos.length>0,alunos.length?alunos.length+' alunos na lista':'Importe o CSV ou adicione alunos'],['autorizacoes',alunos.length>0&&received>=alunos.length,alunos.length?received+' de '+alunos.length+' respostas registadas':'Disponível depois das inscrições']];
+  for(const [key,done,desc] of rows){const row=$('[data-prep="'+key+'"]');if(!row)continue;row.classList.toggle('is-complete',done);const text=$('small',row);if(text.textContent!==desc)text.textContent=desc;const badge=$('.visual-prep-state',row),label=done?'Pronto':'Por preparar';if(badge.textContent!==label)badge.textContent=label;}
+  const states={waiting:configs.filter(([,c])=>!c.horaArranqueMs).length,running:configs.filter(([,c])=>c.horaArranqueMs&&!c.horaFimMs).length,finished:configs.filter(([,c])=>c.horaFimMs).length};
+  for(const [key,num]of Object.entries(states)){const e=$('[data-race-summary="'+key+'"]');if(e&&e.textContent!==String(num))e.textContent=String(num);}
+  const total=configs.length,finished=states.finished,progress=$('#visual-race-progress');if(progress){progress.max=total||1;progress.value=finished;progress.setAttribute('aria-label',finished+' de '+total+' escalões terminados');}
+  const label=$('#visual-race-summary');if(label)label.textContent=total?finished+' de '+total+' escalões terminados':'Os escalões aparecem quando houver atletas inscritos.';
+  const controls=$('#visual-primary-overview');if(controls)decorate(controls);
+ }
+ function gestao(){
+  all('.tab-btn').forEach(b=>{const key=b.id.replace('btn-tab-',''),slot=$('.visual-step-number',b);if(slot){slot.replaceChildren(icon(stageIcons[key]));slot.classList.add('visual-nav-symbol');}});
+  const sidebar=$('.visual-sidebar'),mobile=make('div','visual-mobile-navigation'),label=make('label','','Etapa da prova'),select=make('select');select.id='visual-stage-select';label.htmlFor=select.id;
+  all('.tab-btn').forEach(b=>{const option=make('option','',($('.visual-step-label',b)?.firstChild?.textContent||b.textContent).trim());option.value=b.getAttribute('aria-controls');select.append(option);});
+  select.addEventListener('change',()=>{const b=$('#btn-'+select.value);if(b&&!b.disabled)window.mostrarTab(select.value,b);});mobile.append(label,select);sidebar.prepend(mobile);
+  for(const head of all('.visual-section-heading')){const key=head.parentElement.id.replace('tab-',''),badge=make('div','visual-section-symbol');badge.append(icon(stageIcons[key]));head.prepend(badge);}
+  all('.visual-overview-stat').forEach((n,i)=>{const badge=make('div','visual-stat-symbol');badge.append(icon(['users','document','flag','timer'][i]));n.prepend(badge);n.dataset.tone=['indigo','teal','blue','amber'][i];});
+  all('.kpi-card').forEach((n,i)=>{const badge=make('div','visual-stat-symbol');badge.append(icon(['users','qr','users','users','flag','document','users'][i%7]));n.prepend(badge);});
+  // O nome da prova aparece uma única vez, no seletor persistente.
+  const header=$('.app-header'),field=make('div','visual-proof-field'),name=make('label','','Prova selecionada');name.htmlFor='provas-dropdown';field.append(name,$('#provas-dropdown'));
+  const metadata=$('.event-info-subtitle');if(metadata)field.append(metadata);const actions=make('div','visual-proof-actions'),newProof=$('.prova-selector>button'),menu=$('.visual-event-menu');if(newProof)actions.append(newProof);if(menu)actions.append(menu);header.replaceChildren(field,actions);
+  topButton($('.backup-controls>a'),'Quadro ao vivo');topButton($('#btn-partilhar-resultados'),'Partilhar resultados');topButton($('#btn-eliminar-partilha'),'Eliminar link externo');
+  const account=$('.backup-controls>.visual-tools-menu>summary');if(account){account.title='Conta e opções';account.dataset.visualIcon='more';}
+  // Substitui os cinco cartões de navegação repetidos por um resumo de preparação.
+  const overview=$('#tab-provas'),journey=$('.visual-journey',overview);if(journey)journey.remove();const board=make('div','visual-overview-board'),prep=make('section','visual-prep-card');prep.append(make('h2','','Preparação da atividade'),make('p','visual-card-intro','Confirme os elementos essenciais antes da partida.'));
+  const checklist=make('ul','visual-prep-list');for(const [key,title,kind]of [['prova','Definições da prova','settings'],['atletas','Inscrições e dorsais','users'],['autorizacoes','Consentimentos','document']]){const row=make('li');row.dataset.prep=key;const badge=make('div','visual-prep-icon');badge.append(icon(kind));const text=make('div');text.append(make('strong','',title),make('small','','Por preparar'));row.append(badge,text,make('span','visual-prep-state','Por preparar'));checklist.append(row);}prep.append(checklist);
+  const primary=$('#visual-primary-overview');if(primary)prep.append(primary);const oldbar=$('.visual-actionbar',overview);if(oldbar)oldbar.remove();
+  const race=make('section','visual-race-summary-card');race.append(make('h2','','Estado das corridas'),make('p','visual-card-intro','Evolução dos escalões com atletas inscritos.'));
+  const nums=make('div','visual-race-summary-numbers');for(const [key,text]of [['waiting','Por iniciar'],['running','Em pista'],['finished','Terminados']]){const item=make('div'),n=make('strong','','0');n.dataset.raceSummary=key;item.dataset.state=key;item.append(n,make('span','',text));nums.append(item);}race.append(nums);const progress=make('progress');progress.id='visual-race-progress';race.append(progress);const status=make('p','visual-race-progress-label');status.id='visual-race-summary';race.append(status);
+  const button=make('button','btn btn-secondary','Abrir cronometragem');button.type='button';button.dataset.visualIcon='timer';button.addEventListener('click',()=>{const b=$('#btn-tab-cronometragem');if(!b.disabled)window.mostrarTab('tab-cronometragem',b);});race.append(button);board.append(prep,race);const stats=$('.visual-overview-stats',overview);stats.after(board);
+  all('.visual-fold').forEach(d=>{const summary=$(':scope>summary',d),text=summary.firstChild?.textContent||'';d.dataset.category=/CSV/.test(text)?'import':/manualmente/.test(text)?'pupil':/Numeração/.test(text)?'number':/certificad/.test(text)?'certificate':/consentimento/.test(text)?'consent':'design';summary.dataset.visualIcon=/CSV/.test(text)?'upload':/manualmente/.test(text)?'plus':/Numeração/.test(text)?'sort':/Logótipos/.test(text)?'image':'palette';});
+  const filters=$('#preview-section>div:first-child>div');if(filters)filters.classList.add('visual-filter-bar');
+  for(const node of all('.box>h3,.box>div>h3'))if(!node.closest('#print-area')){const text=node.textContent.toLowerCase();node.dataset.sectionIcon=/partida|cronom/.test(text)?'timer':/inscrit|participante/.test(text)?'users':/certificado/.test(text)?'award':/password/.test(text)?'lock':/document|consent/.test(text)?'document':/meta/.test(text)?'flag':null;if(node.dataset.sectionIcon&&node.dataset.sectionIcon!=='null')node.prepend(icon(node.dataset.sectionIcon));}
+  for(const fn of ['mostrarTab','selecionarProva','aplicarEstadoRemoto','atualizarTabelaParticipantes','atualizarDisplayArranque','verificarTabs'])if(typeof window[fn]==='function'){const previous=window[fn];window[fn]=function(...args){const result=previous.apply(this,args);schedule();return result;};}
+  update();
+ }
+ function readers(){
+  const panelIcon=document.body.classList.contains('visual-dorsais')?'qr':document.body.classList.contains('visual-consentimentos')?'document':'flag';
+  const mark=$('main>header>.visual-brand-mark');if(mark)mark.replaceChildren(icon(panelIcon));
+  all('.visual-reader-step').forEach(n=>{const number=n.dataset.step;n.dataset.originalStep=number;const badge=make('span','visual-reader-step-icon');badge.append(icon(/turma|prova|acesso/i.test(n.textContent)?'users':/ler/i.test(n.textContent)?'camera':/registo/i.test(n.textContent)?'edit':'check'));n.prepend(badge);});
+  const camera=$('#camera');if(camera){const corner=make('span','visual-camera-guide');corner.setAttribute('aria-hidden','true');camera.append(corner);}
+ }
+ let initialized=false;
+ function iniciar(){if(initialized)return;initialized=true;
+  if(document.body.classList.contains('visual-gestao'))gestao();else if(document.body.classList.contains('visual-reader'))readers();
+  decorateAll();
+  new MutationObserver(records=>{const nodes=new Set();for(const r of records){if(r.target.parentElement?.closest(ignored))continue;if(r.target.nodeType===1){const b=r.target.closest('button,.btn,summary');if(b)nodes.add(b);}for(const n of r.addedNodes)if(n.nodeType===1&&!n.closest(ignored))nodes.add(n);}
+   for(const n of nodes)decorateAll(n);
+  }).observe(document.body,{childList:true,subtree:true});
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',iniciar);else iniciar();
+ return {iniciar,atualizar:schedule};
+})();
+
+</script>
+<script id="cm-percurso-leitor-ui">
+/* Percurso de bolas dos leitores: mostra os passos, o passo atual e os já feitos. Só apresentação. */
+window.CMPercursoLeitor=(()=>{
+ const $=(s,r=document)=>r.querySelector(s),all=(s,r=document)=>[...r.querySelectorAll(s)];
+ function make(tag,cls,text){const n=document.createElement(tag);if(cls)n.className=cls;if(text!=null)n.textContent=text;return n;}
+ const SVG={flag:'M5 21V3m0 1c5-4 9 4 15 0v10c-6 4-10-4-15 0',check:'M5 12l4 4L19 6'};
+ function ico(n){const s=document.createElementNS('http://www.w3.org/2000/svg','svg');s.setAttribute('viewBox','0 0 24 24');s.setAttribute('class','cmp-ico');s.setAttribute('aria-hidden','true');s.setAttribute('focusable','false');const p=document.createElementNS(s.namespaceURI,'path');p.setAttribute('d',SVG[n]);s.append(p);return s;}
+ const visivel=n=>!!n&&n.getClientRects().length>0;
+ let itens=[],pendente=false;
+ function agendar(){if(pendente)return;pendente=true;setTimeout(()=>{pendente=false;atualizar();},60);}
+ function atualizar(){
+  const vis=itens.map(it=>visivel(it.painel));
+  let atual=-1;const linha=innerHeight*.45;
+  itens.forEach((it,i)=>{if(vis[i]&&(atual<0||it.painel.getBoundingClientRect().top<linha))atual=i;});
+  // No topo da página, o passo atual é o primeiro por fazer: um ecrã alto mostra vários passos ao mesmo tempo.
+  if(scrollY<8){const falta=itens.findIndex((it,i)=>vis[i]&&!(it.feito?.()??false));if(falta>=0)atual=falta;}
+  // No fim da página, o último passo visível é o atual, mesmo que o título não chegue a meio do ecrã.
+  else if(scrollY+innerHeight>=document.documentElement.scrollHeight-4){vis.forEach((v,i)=>{if(v)atual=i;});}
+  itens.forEach((it,i)=>{
+   // Um passo com condição só fica feito quando ela se cumpre, e os seguintes não contam como feitos antes disso.
+   const depois=vis.some((v,j)=>v&&j>i),bloqueado=itens.some((o,j)=>j<i&&vis[j]&&o.feito&&!o.feito()),feito=i!==atual&&!bloqueado&&(it.feito?it.feito():((vis[i]&&i<atual)||(!vis[i]&&depois)));
+   it.b.disabled=!vis[i];it.li.classList.toggle('is-done',feito);
+   if(i===atual)it.b.setAttribute('aria-current','step');else it.b.removeAttribute('aria-current');
+   const sig=String(feito);if(it.ponto.dataset.sig!==sig){it.ponto.dataset.sig=sig;it.ponto.replaceChildren(feito?ico('check'):document.createTextNode(String(i+1)));}
+   it.b.setAttribute('aria-label','Passo '+(i+1)+': '+it.nome+(feito?' (feito)':''));
+  });
+ }
+ let iniciado=false;
+ function iniciar(){
+  if(iniciado||!document.body.classList.contains('cmp'))return;iniciado=true;
+  const ano=$('#credit-year');if(ano)ano.textContent=String(new Date().getFullYear());
+  const header=$('main>header');if(header&&!$(':scope>.cmp-mark',header)){const m=make('span','cmp-mark');m.append(ico('flag'));header.prepend(m);}
+  const casa=$('.visual-reader-home');if(casa){casa.href='index.html';casa.textContent='Gestão ↗';}
+  if(header&&window.CMTema){const ref=[...header.children].find(n=>n.matches('a,button'));CMTema.botao(header,'cm-tema-btn',ref);}
+  if(document.body.classList.contains('visual-consentimentos')){const h=$('main>header h1');if(h)h.textContent='Leitor de autorizações';}
+  // O leitor de consentimentos começa pela password: entra no percurso como primeiro passo.
+  const acesso=$('#password-panel');if(acesso&&!$('.visual-reader-step',acesso)){const s=make('div','visual-reader-step','Entrar no leitor');acesso.prepend(s);}
+  const passos=all('.visual-reader-step');if(!header||!passos.length)return;
+  const nav=make('nav','cmp-percurso');nav.setAttribute('aria-label','Passos do leitor');const ol=make('ol');
+  itens=passos.map((p,i)=>{
+   p.dataset.step=String(i+1);
+   const nome=p.textContent.trim(),painel=p.closest('.panel,form,section,article')||p.parentElement;
+   const curto={'Entrar no leitor':'Entrar','Selecionar a turma':'Turma','Ler as respostas':'Ler','Acompanhar as faltas':'Faltas','Escolher a prova':'Prova','Ler os dorsais':'Ler','Registo manual':'Manual','Confirmar os registos':'Registos','Acesso à prova':'Acesso','Conferir e validar':'Validar'}[nome]||nome;
+   const li=make('li'),b=make('button'),ponto=make('span','cmp-ponto',String(i+1));b.type='button';b.append(ponto,make('span','cmp-rot',curto));
+   b.addEventListener('click',()=>painel.scrollIntoView({block:'start',behavior:matchMedia('(prefers-reduced-motion:reduce)').matches?'instant':'smooth'}));
+   li.append(b);ol.append(li);
+   const it={li,b,ponto,painel,nome};
+   if(painel.contains($('#proof')))it.feito=()=>{try{return !!selectedId;}catch(e){return !!$('#proof')?.value;}};
+   return it;
+  });
+  nav.append(ol);header.after(nav);
+  addEventListener('scroll',agendar,{passive:true});addEventListener('resize',agendar);document.addEventListener('change',agendar);
+  new MutationObserver(agendar).observe(document.body,{subtree:true,attributes:true,attributeFilter:['hidden','style']});
+  atualizar();
+ }
+ // Leitor de dorsais: o tempo usa a hora do telemóvel, por isso avisa quando não bate certo com a partida.
+ function vigiarRelogio(){
+  if(!$('#read-mode'))return;
+  window.CMRelogio?.verificar();
+  const vistos=new Map();let primeira=true;
+  setInterval(()=>{
+   try{
+    const p=(state?.provas||[]).find(x=>x.id===selectedId);if(!p)return;
+    for(const [k,c] of Object.entries(p.escaloesConfig||{})){
+     const h=Number(c.horaArranqueMs)||0;if(!h||vistos.get(k)===h)continue;
+     vistos.set(k,h);if(primeira)continue;
+     const dif=Date.now()-h;
+     if(dif<-3000||dif>20000)window.CMRelogio?.avisar(Math.round(dif/1000));
+    }
+    primeira=false;
+   }catch(e){}
+  },2000);
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',vigiarRelogio);else vigiarRelogio();
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',iniciar);else iniciar();
+ return {iniciar,atualizar:agendar};
+})();
+</script><style id="cm-fita-ecra">
+/* Telemóveis de 390-460 px: a faixa de créditos passa a duas linhas em vez de cortar o texto. */
+@media(max-width:460px){body.cmp.visual-reader.visual-v2{--h-credit:44px}body.cmp.visual-reader.visual-v2 footer.credit-bar{white-space:normal;line-height:16px!important;font-size:11.5px!important;padding:5px 10px!important}body.cmp.visual-reader.visual-v2 footer.credit-bar .credit-sep{margin:0 4px}}
+
+/* TELEMÓVEL · depois de entrar na prova, a fita ocupa o ecrã inteiro (acima da faixa de créditos). */
+.fita-ecra-topo{display:none}
+html:has(body.fita-ecra),body.cmp.visual-reader.visual-v2.fita-ecra{overflow:hidden!important}
+body.cmp.visual-reader.visual-v2.fita-ecra .fita-ecra-topo{position:fixed;z-index:6003;top:0;left:0;right:0;display:flex;align-items:center;gap:10px;padding:calc(10px + env(safe-area-inset-top,0px)) 12px 10px;background:#05080f;color:#fff;box-shadow:0 1px 0 #ffffff1f}
+.fita-ecra-titulo{flex:1;min-width:0;display:grid;gap:2px}
+.fita-ecra-titulo strong{color:#fff;font:800 17px/1.2 var(--f-body,system-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.fita-ecra-titulo span{color:#c9d3e2;font:600 13px/1.3 var(--f-body,system-ui);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+body.cmp.visual-reader.visual-v2.fita-ecra .fita-ecra-topo button{flex:none;display:inline-flex;align-items:center;gap:6px;min-height:44px;margin:0;padding:0 14px!important;border:1.5px solid #ffffff8c!important;border-radius:999px!important;background:#ffffff14!important;color:#fff!important;font:700 14px var(--f-body,system-ui)!important;box-shadow:none!important;cursor:pointer;white-space:nowrap}
+body.cmp.visual-reader.visual-v2.fita-ecra .fita-ecra-topo button:focus-visible{outline:3px solid #ffd76a;outline-offset:2px}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-app{position:fixed!important;inset:var(--fita-topo,64px) 0 calc(var(--h-credit,40px) + env(safe-area-inset-bottom,0px)) 0!important;z-index:6000;display:flex!important;flex-direction:column;gap:10px;margin:0!important;padding:12px!important;background:var(--c-bg,#f3f5f8)!important;overflow:auto;overscroll-behavior:contain}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-pendentes{display:none!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao:not([hidden]){flex:1 0 auto;display:flex!important;flex-direction:column;min-height:min(100%,420px);margin:0!important;padding:16px!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao>.visual-reader-step{display:none!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao>dl:first-of-type{flex:1;display:flex;flex-direction:column;justify-content:center;align-items:center;text-align:center}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-dorsal{font-size:clamp(88px,min(36vw,24dvh),260px)!important;line-height:1!important;letter-spacing:-.04em!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao .fields{margin-top:14px!important;align-items:end}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-escalao{font-size:clamp(20px,5.6vw,32px)!important;line-height:1.15}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-numero{font-size:clamp(30px,8.5vw,48px)!important;line-height:1.1}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao .actions{margin-top:16px!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao .actions button{min-height:clamp(76px,12dvh,110px)!important;font-size:clamp(23px,6.5vw,30px)!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-cartao .actions .danger{width:clamp(90px,26vw,130px)!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-vazio:not([hidden]){flex:1 0 auto;display:grid!important;place-items:center;margin:0!important;font-size:clamp(18px,5vw,24px)!important}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-feedback{flex:none;margin:0!important;text-align:center;font-weight:700}
+body.cmp.visual-reader.visual-v2.fita-ecra #fita-feedback:empty{display:none}
+</style>
+<script id="cm-fita-ecra-js">
+/* Telemóvel: depois de entrar na prova, a fita ocupa o ecrã inteiro. Só apresentação. */
+(()=>{
+ const el=id=>document.getElementById(id);
+ const telemovel=matchMedia('(max-width: 900px), (pointer: coarse)');
+ let topo=null,nomeProva=null,pendentes=null,emEcra=false,pedimosEcraNavegador=false,iniciado=false;
+ function criar(){
+  if(topo||!el('fita-app'))return;
+  topo=document.createElement('div');topo.className='fita-ecra-topo';
+  const titulo=document.createElement('div');titulo.className='fita-ecra-titulo';
+  nomeProva=document.createElement('strong');pendentes=document.createElement('span');titulo.append(nomeProva,pendentes);
+  const trocar=document.createElement('button');trocar.type='button';
+  // Com um SVG lá dentro, a camada visual da página não acrescenta outro ícone.
+  trocar.innerHTML='<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="M7 7h11l-3-3M17 17H6l3 3"/></svg>';
+  trocar.append(document.createTextNode('Trocar prova'));
+  trocar.addEventListener('click',()=>el('fita-trocar')?.click());
+  topo.append(titulo,trocar);document.body.append(topo);
+ }
+ function sairEcraNavegador(){if(pedimosEcraNavegador&&!window.cmModoApp&&document.fullscreenElement)document.exitFullscreen?.().catch(()=>{});pedimosEcraNavegador=false;}
+ function aplicar(){
+  if(!topo)return;
+  const deve=telemovel.matches&&!el('fita-app').hidden;
+  if(deve!==emEcra){emEcra=deve;document.body.classList.toggle('fita-ecra',deve);if(!deve)sairEcraNavegador();}
+  if(emEcra){
+   nomeProva.textContent=el('fita-prova')?.selectedOptions?.[0]?.textContent?.trim()||'Fita';
+   pendentes.textContent=el('fita-pendentes')?.textContent?.trim()||'';
+   document.body.style.setProperty('--fita-topo',topo.offsetHeight+'px');
+  }
+ }
+ function iniciar(){
+  if(iniciado)return;criar();if(!topo)return;iniciado=true;
+  // O ecrã inteiro do navegador tem de ser pedido no próprio toque em «Entrar».
+  el('fita-entrar')?.addEventListener('click',()=>{
+   if(!telemovel.matches||!el('fita-prova')?.value||!el('fita-password')?.value||document.fullscreenElement||!document.documentElement.requestFullscreen)return;
+   pedimosEcraNavegador=true;
+   document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(()=>{pedimosEcraNavegador=false;});
+   // Se a password estiver errada, sai do ecrã inteiro do navegador.
+   setTimeout(()=>{if(!emEcra)sairEcraNavegador();},4000);
+  },{capture:true});
+  const observar=new MutationObserver(aplicar);
+  if(el('fita-app'))observar.observe(el('fita-app'),{attributes:true,attributeFilter:['hidden']});
+  for(const id of ['fita-pendentes','fita-prova'])if(el(id))observar.observe(el(id),{childList:true,characterData:true,subtree:true});
+  telemovel.addEventListener?.('change',aplicar);window.addEventListener('resize',aplicar);
+  aplicar();
+ }
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',iniciar);else iniciar();
+})();
+</script>
+<script id="cm-termo">
+// ---------- «Aluno» ou «Atleta» ----------
+// A prova escolhe a palavra (Editar prova). Troca-se em todo o texto visível, nos documentos antes de imprimir
+// e nas imagens desenhadas em canvas. Os valores dos campos de formulário e o texto a ser editado não mudam.
+const CMTermo=(()=>{
+ let termo=null,observador=null;
+ const SALTAR=new Set(['SCRIPT','STYLE','TEXTAREA','INPUT','NOSCRIPT','CODE','PRE']);
+ const casar=(orig,novo)=>orig.length>1&&orig===orig.toLocaleUpperCase('pt-PT')?novo.toLocaleUpperCase('pt-PT'):orig[0]!==orig[0].toLocaleLowerCase('pt-PT')?novo[0].toLocaleUpperCase('pt-PT')+novo.slice(1):novo;
+ function trocar(texto){
+  if(!termo||typeof texto!=='string'||!texto)return texto;
+  if(termo==='atleta'){
+   if(!/alun/i.test(texto))return texto;
+   return texto.replace(/\balun[oa]\([oa]\)/gi,m=>casar(m,'atleta')).replace(/\balun([oa])(s?)\b/gi,(m,g,s)=>casar(m,'atleta'+s));
+  }
+  if(!/atleta/i.test(texto))return texto;
+  return texto.replace(/\batleta(s?)\b/gi,(m,s)=>casar(m,'aluno'+s));
+ }
+ const ignorar=el=>SALTAR.has(el.tagName)||el.isContentEditable||!!el.closest?.('[data-cm-termo="nao"]');
+ function trocarNo(no){const v=no.nodeValue,n=trocar(v);if(n!==v)no.nodeValue=n;}
+ function trocarAtributos(el){for(const a of ['placeholder','title','aria-label']){const v=el.getAttribute?.(a);if(v){const n=trocar(v);if(n!==v)el.setAttribute(a,n);}}}
+ function varrer(raiz){
+  if(!termo||!raiz)return;
+  if(raiz.nodeType===3){if(raiz.parentElement&&!ignorar(raiz.parentElement))trocarNo(raiz);return;}
+  if(raiz.nodeType!==1&&raiz.nodeType!==9&&raiz.nodeType!==11)return;
+  if(raiz.nodeType===1&&ignorar(raiz))return;
+  const w=document.createTreeWalker(raiz,NodeFilter.SHOW_TEXT|NodeFilter.SHOW_ELEMENT,{acceptNode:n=>n.nodeType===1?(ignorar(n)?NodeFilter.FILTER_REJECT:(trocarAtributos(n),NodeFilter.FILTER_SKIP)):NodeFilter.FILTER_ACCEPT});
+  if(raiz.nodeType===1)trocarAtributos(raiz);
+  let no;while((no=w.nextNode()))trocarNo(no);
+ }
+ function ligar(){
+  if(observador||typeof MutationObserver!=='function')return;
+  observador=new MutationObserver(registos=>{
+   if(!termo)return;
+   for(const r of registos){
+    if(r.type==='characterData'){if(r.target.parentElement&&!ignorar(r.target.parentElement))trocarNo(r.target);}
+    else if(r.type==='attributes')trocarAtributos(r.target);
+    else r.addedNodes.forEach(varrer);
+   }
+  });
+  observador.observe(document.documentElement,{childList:true,subtree:true,characterData:true,attributes:true,attributeFilter:['placeholder','title','aria-label']});
+ }
+ // Imagens desenhadas em canvas (publicações, quadros): a palavra muda também aí.
+ if(typeof CanvasRenderingContext2D!=='undefined'){
+  const P=CanvasRenderingContext2D.prototype;
+  for(const m of ['fillText','strokeText','measureText']){const original=P[m];P[m]=function(t,...resto){return original.call(this,trocar(t),...resto);};}
+ }
+ // Antes de imprimir, o documento é revisto de uma vez (a impressão não espera pelo observador).
+ window.addEventListener('beforeprint',()=>{if(termo){varrer(document.body);document.title=trocar(document.title);}});
+ function definir(novo){
+  novo=novo==='atleta'||novo==='aluno'?novo:null;
+  if(novo===termo)return;
+  termo=novo;document.documentElement.dataset.termo=novo||'';
+  if(!termo)return;
+  ligar();
+  if(document.body)varrer(document.body);
+  document.title=trocar(document.title);
+ }
+ return {definir,trocar,varrer,get termo(){return termo;}};
+})();
+window.CMTermo=CMTermo;
+
+// A palavra segue a prova que esta página está a usar.
+setInterval(()=>{CMTermo.definir((()=>{try{return (estadoFita?.provas||[]).find(p=>p&&p.id===acessoFita?.provaId)?.termo||null;}catch(e){return null;}})());},800);
+</script>
+<script>window.CM_APP={nome:"Fita · Corta-Mato",curto:"Fita",letra:"F",cor:"#75f0c5"};</script>
+<style id="cm-modo-app-css">
+.cm-app-aviso{position:fixed;left:12px;right:12px;bottom:calc(12px + env(safe-area-inset-bottom));z-index:2147483000;display:flex;align-items:center;gap:10px;padding:12px 14px;border-radius:14px;background:#0f1c2e;color:#f1f5fb;box-shadow:0 10px 30px rgba(0,0,0,.45);font:600 14px/1.35 system-ui,-apple-system,"Segoe UI",Roboto,Arial,sans-serif}
+.cm-app-aviso[hidden]{display:none}
+.cm-app-aviso span{flex:1}
+.cm-app-aviso button{min-height:38px;padding:0 14px;border:0;border-radius:10px;font:800 14px/1 inherit;cursor:pointer}
+.cm-app-aviso .cm-app-instalar{background:#75f0c5;color:#0b1220}
+.cm-app-aviso .cm-app-fechar{background:transparent;color:#9aa8be;padding:0 8px;font-size:20px}
+</style>
+<script id="cm-modo-app">
+// Leitores como uma app no telemóvel:
+// 1) podem ser instalados no ecrã principal e abrem sem as barras do navegador (manifesto criado aqui, sem ficheiros extra);
+// 2) no telemóvel, o primeiro toque põe a página em ecrã inteiro e ela fica assim (parar a câmara já não sai do ecrã inteiro).
+(function(){
+ const APP=window.CM_APP||{nome:document.title,curto:'Corta-Mato',letra:'C',cor:'#75f0c5'};
+ const telemovel=matchMedia('(max-width: 900px), (pointer: coarse)');
+ const instalada=()=>matchMedia('(display-mode: fullscreen), (display-mode: standalone)').matches||navigator.standalone===true;
+ const ios=/iPad|iPhone|iPod/.test(navigator.userAgent)||(navigator.platform==='MacIntel'&&navigator.maxTouchPoints>1);
+ window.cmModoApp=telemovel.matches;
+ telemovel.addEventListener?.('change',()=>{window.cmModoApp=telemovel.matches;});
+ function icone(t){
+  const c=document.createElement('canvas');c.width=c.height=t;const g=c.getContext('2d');
+  g.fillStyle='#0b1220';g.fillRect(0,0,t,t);g.fillStyle=APP.cor;g.beginPath();g.arc(t/2,t/2,t*.36,0,Math.PI*2);g.fill();
+  g.fillStyle='#0b1220';g.font='900 '+Math.round(t*.36)+'px Arial, sans-serif';g.textAlign='center';g.textBaseline='middle';g.fillText(APP.letra,t/2,t/2+t*.02);
+  return c.toDataURL('image/png');
+ }
+ try{
+  // Sem parâmetros no endereço de arranque: a sessão não fica guardada no atalho.
+  const inicio=location.origin+location.pathname;
+  const manifesto={name:APP.nome,short_name:APP.curto,start_url:inicio,scope:new URL('./',location.href).href,display:'fullscreen',display_override:['fullscreen','standalone'],orientation:'portrait',background_color:'#0b1220',theme_color:'#0b1220',
+   icons:[{src:icone(192),sizes:'192x192',type:'image/png',purpose:'any'},{src:icone(512),sizes:'512x512',type:'image/png',purpose:'any'},{src:icone(512),sizes:'512x512',type:'image/png',purpose:'maskable'}]};
+  const m=document.createElement('link');m.rel='manifest';m.href=URL.createObjectURL(new Blob([JSON.stringify(manifesto)],{type:'application/manifest+json'}));document.head.append(m);
+  const a=document.createElement('link');a.rel='apple-touch-icon';a.href=icone(180);document.head.append(a);
+ }catch(erro){console.warn('Manifesto da app indisponível.',erro);}
+ // Ecrã inteiro no primeiro toque (o navegador só o permite a partir de um toque).
+ function entrar(){
+  if(!telemovel.matches||instalada()||document.fullscreenElement||!document.documentElement.requestFullscreen)return;
+  document.documentElement.requestFullscreen({navigationUI:'hide'}).catch(()=>{});
+ }
+ document.addEventListener('pointerdown',entrar,{capture:true,passive:true});
+ // Aviso para instalar como app (uma vez por dispositivo, até ser fechado).
+ const CHAVE='cmcopia.app.aviso.'+location.pathname;
+ let pedido=null,aviso=null;
+ function fechado(){try{return localStorage.getItem(CHAVE)==='1';}catch{return false;}}
+ function mostrar(){
+  if(!telemovel.matches||instalada()||fechado()||aviso)return;
+  const texto=document.createElement('span'),fechar=document.createElement('button');
+  texto.textContent=pedido?'Use o '+APP.curto+' como uma app, em ecrã inteiro.':ios?'Para abrir como uma app: toque em Partilhar e depois em «Adicionar ao ecrã principal».':'Para abrir como uma app: no menu ⋮ do navegador, escolha «Adicionar ao ecrã principal».';
+  fechar.type='button';fechar.className='cm-app-fechar';fechar.setAttribute('aria-label','Fechar o aviso');fechar.textContent='✕';
+  aviso=document.createElement('div');aviso.className='cm-app-aviso';aviso.setAttribute('role','status');aviso.append(texto);
+  if(pedido){const instalar=document.createElement('button');instalar.type='button';instalar.className='cm-app-instalar';instalar.textContent='Instalar';
+   instalar.addEventListener('click',async()=>{const p=pedido;pedido=null;aviso.hidden=true;try{await p.prompt();await p.userChoice;}catch{}});aviso.append(instalar);}
+  aviso.append(fechar);
+  fechar.addEventListener('click',()=>{aviso.hidden=true;try{localStorage.setItem(CHAVE,'1');}catch{}});
+  document.body.append(aviso);
+ }
+ window.addEventListener('beforeinstallprompt',e=>{e.preventDefault();pedido=e;aviso?.remove();aviso=null;mostrar();});
+ window.addEventListener('appinstalled',()=>{aviso?.remove();try{localStorage.setItem(CHAVE,'1');}catch{}});
+ // A câmara e os leitores ocupam o ecrã: o aviso esconde-se quando a página entra em ecrã inteiro.
+ document.addEventListener('fullscreenchange',()=>{if(aviso&&document.fullscreenElement)aviso.hidden=true;});
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',()=>setTimeout(mostrar,1200));else setTimeout(mostrar,1200);
+})();
+</script>
+<script>window.addEventListener('DOMContentLoaded',()=>window.addEventListener('cm-nuvem-pronta',()=>ligarFita()));</script><style id="cm-2027">
+footer.credit-bar .cm-logo{display:inline-block;vertical-align:middle;margin-left:8px;line-height:0}footer.credit-bar .cm-logo svg{height:19px;width:auto;display:block}footer.credit-bar .cml-tinta{fill:#F4F1E8}
+</style></body><!-- __EOF_INTEGRITY_CHECK_PASSED_2026__ -->
+</html>
