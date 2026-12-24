@@ -6,10 +6,10 @@ var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dc
    Cada cliente tem uma conta (utilizador e palavra-passe, Firebase Auth) em contas/<uid>. A conta tem um código de
    20 caracteres; os dados ficam em escolas/<resumo do código>/dados e só abrem a quem tem esse código.
    Gestão: entra com a conta. Leitores e quadro: pelo link com o código, ou com o utilizador e a palavra-passe.
-   GOD pelo gerador (CM_NUVEM.god): a password abre a chave do gerador; com ela faz-se uma prova de uso único que as regras conferem, para um acesso de 2 horas.
+   Entrada pelo gerador (CM_NUVEM.god): a password abre a chave do gerador; com ela faz-se uma prova de uso único que as regras conferem, para um acesso de 2 horas.
    escolas/<resumo>: {dono, desde, acesso, termos, termosVersao}. «desde» fecha as sessões do dono abertas antes da última
    mudança de palavra-passe; «acesso» é o segredo que o QR e o link direto levam depois dela; «termos» é a aceitação.
-   GOD: contas cujo uid está em gods/<uid> (só se cria na consola do Firebase). Regras em firebase/firestore.rules.
+   Acesso total: contas cujo uid está em gods/<uid> (só se cria na consola do Firebase). Regras em firebase/firestore.rules.
    CM_NUVEM vem de nuvem.json (gerar.py). */
 var CMNuvem=(function(){
  var CFG=CM_NUVEM.firebaseConfig||{},BASE=CM_NUVEM.endereco||'',K='cortaMatoCopiaEscola',KM='cortaMatoCopiaMembro',KC='cortaMatoCopiaConta',KG='cortaMatoCopiaPasseGeral',KA='cortaMatoCopiaAcesso',KT='cortaMatoCopiaTeveConta',TERMOS=CM_NUVEM.termos||'',
@@ -37,9 +37,9 @@ var CMNuvem=(function(){
    return h.map(function(x){return (x>>>0).toString(16).padStart(8,'0');}).join('');};})();
  var ultima={};
  function derivar(sal,p){var c=sal+'|'+p;if(ultima.c===c)return ultima.h;var h=sha(c);for(var i=0;i<3000;i++)h=sha(h+sal);ultima={c:c,h:'h1$'+h};return ultima.h;}
- /* A palavra-passe pertence a esta conta? A palavra-passe do GOD nunca fica guardada, nem em resumo:
+ /* A palavra-passe pertence a esta conta? A palavra-passe do acesso total nunca fica guardada, nem em resumo:
     enquanto o separador onde ele entrou estiver aberto, os campos de palavra-passe da prova preenchem-se com SINAL. */
- var SINAL='GOD Mode';try{localStorage.removeItem(KG);}catch(e){} /* até à 2027.3.0 guardava-se aqui um resumo */
+ var SINAL='conta aberta';try{localStorage.removeItem(KG);}catch(e){} /* até à 2027.3.0 guardava-se aqui um resumo */
  function geralAqui(){try{return !gestao&&!!codigo&&sessionStorage.getItem(KG)===resumo;}catch(e){return false;}}
  if(!gestao)document.addEventListener('focusin',function(e){var i=e.target;if(geralAqui()&&i.type==='password'&&!i.value&&!i.closest('#cmn-ecra'))i.value=SINAL;});
  function semResumo(){return 'g1$'+sha(novo()+novo());}
@@ -121,7 +121,7 @@ var CMNuvem=(function(){
  function anonimo(){app.auth().signInAnonymously().catch(repetir);}
  function definir(c,a){codigo=c;resumo=c?sha(c):'';acesso=a||'';guardar(K,c);guardar(KA,acesso);}
 
- /* ---- GOD Mode com a password do gerador (cliente do projeto Gestor de Treino, revisto) ---- */
+ /* ---- entrada com a password do gerador (cliente do projeto Gestor de Treino, revisto) ---- */
  var GOD=CM_NUVEM.god&&CM_NUVEM.god.contas?CM_NUVEM.god:null;
  function hex(b){return Array.from(new Uint8Array(b),function(x){return x.toString(16).padStart(2,'0');}).join('');}
  function b64(s){return Uint8Array.from(atob(s),function(c){return c.charCodeAt(0);});}
@@ -146,14 +146,14 @@ var CMNuvem=(function(){
   await db.runTransaction(function(tx){return tx.get(a).then(function(d){var i=d.exists?l.indexOf(d.data().elo):-1;if(i<1)throw {code:'god-ligar',resumo:l[ELOS]};
    tx.set(a,{elo:l[i-1],uid:user.uid});tx.set(doc('acessosGod',user.uid),{em:agora()});});});
   return Date.now()+7200000;}
- /* escolher(contas) devolve o código da conta a abrir; o GOD do gerador não tem provas suas. */
+ /* escolher(contas) devolve o código da conta a abrir; este acesso não tem provas suas. */
  function entrarGod(util,pw,escolher,preparar){var antes=registo();aEntrar=true;
   return Promise.resolve().then(function(){return prazo(autorizarGod(util,pw),40000);}).then(function(ate){return prazo(lista()).then(function(l){if(!l.length)return Promise.reject({code:'god-vazio'});l=l.filter(function(c){return c.ficha&&c.ficha.termos;});if(!l.length)return Promise.reject({code:'god-termos'});return Promise.resolve(escolher(l)).then(function(cod){
     var c=l.find(function(x){return x.escola===cod;});
     if(!gestao){sessionStorage.setItem(KG,sha(cod));definir(cod,c.ficha.acesso);return app.auth().signOut().then(function(){return '';});}
-    return Promise.resolve(preparar(antes?'outra':'primeira')).then(function(ok){if(ok===false)return Promise.reject({code:'cancelado'});return visitar(c,{uid:user.uid,utilizador:'GOD Mode',passe:'',gerador:true,ate:ate});}).then(function(){return '';});});});
+    return Promise.resolve(preparar(antes?'outra':'primeira')).then(function(ok){if(ok===false)return Promise.reject({code:'cancelado'});return visitar(c,{uid:user.uid,utilizador:'Nuno Lopes',passe:'',gerador:true,ate:ate});}).then(function(){return '';});});});
   }).catch(function(e){return (app?app.auth().signOut().catch(function(){}).then(function(){return app.auth().setPersistence('local');}).catch(function(){}):Promise.resolve()).then(function(){aEntrar=false;var c=e&&e.code;
-    return c==='god-recusado'?'Utilizador ou password incorretos, ou demasiadas tentativas.':c==='god-ligar'?'A password está certa, mas falta ligar o gerador a esta aplicação. Copie este código e envie-o ao Claude: '+e.resumo:c==='god-servico'?'O servidor do gerador não respondeu. Tente outra vez daqui a pouco.':c==='god-vazio'?'Ainda não há contas.':c==='god-termos'?'Ainda nenhuma conta aceitou os termos de utilização.':c==='cancelado'?'Entrada cancelada.':erro(e);});});}
+    return c==='god-recusado'?'Utilizador ou password incorretos, ou demasiadas tentativas.':c==='god-ligar'?'A password está certa, mas falta ligar o gerador a esta aplicação. Copie este código e envie-o ao Claude: '+e.resumo:c==='god-servico'?'O servidor não respondeu. Tente outra vez daqui a pouco.':c==='god-vazio'?'Ainda não há contas.':c==='god-termos'?'Ainda nenhuma conta aceitou os termos de utilização.':c==='cancelado'?'Entrada cancelada.':erro(e);});});}
  /* Ao sair não fica nada: nem a sessão, nem a conta que estava aberta. */
  function sairGod(){return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(limparNavegador);}
  /* Apaga deste navegador tudo o que é da conta. Fica só a marca de que já houve uma. */
@@ -216,7 +216,7 @@ var CMNuvem=(function(){
    return prazo(horaDaSessao().then(function(h){return doc('escolas',c.id).update({desde:h,acesso:a});})).then(function(){mudar({acesso:a});definir(c.escola,a);aGravar='';return membro(c.escola,a);}).then(function(){return alinhar(c.id,u,ps);}).then(function(){return '';},function(e){console.warn('Sessões por fechar:',e.code||e.message);return 'A palavra-passe mudou, mas não foi possível fechar as outras sessões nem cancelar os links antigos. Confirme a internet e mude-a outra vez.';});
   }).catch(function(e){return /wrong|invalid/.test(String(e.code))?'A palavra-passe atual não está certa.':erro(e);}).then(function(m){aEntrar=false;return m;});}
 
- /* ---- GOD: todas as contas ---- */
+ /* ---- todas as contas ---- */
  function lista(){return Promise.all([iniciar().collection('contas').get({source:'server'}),db.collection('escolas').get({source:'server'})]).then(function(v){var s=v[0],fs={};v[1].forEach(function(d){fs[d.id]=ficha(d);});return s.docs.map(function(d){var h=sha(d.data().escola);return Object.assign({uid:d.id},d.data(),{id:h,ficha:fs[h]||null});}).sort(function(a,b){return a.utilizador<b.utilizador?-1:1;});});}
  function estadoDe(c){return dados(iniciar(),c.id,'estadoGlobal').get({source:'server'}).then(function(d){return d.exists?d.data():null;});}
  function visitar(c,eu){var a=registo();eu=eu||a.eu;if(!c.ficha||!c.ficha.termos)return Promise.reject({code:'sem-termos'});return estadoDe(c).then(function(e){var d=((e&&e.utilizadores)||[]).find(function(x){return x.user===c.utilizador;});
@@ -224,7 +224,7 @@ var CMNuvem=(function(){
  function sair(v){return v&&typeof v==='object'?typeof v.toMillis==='function'?{__data:v.toMillis()}:Array.isArray(v)?v.map(sair):Object.keys(v).reduce(function(o,k){o[k]=sair(v[k]);return o;},{}):v;}
  function voltar(v){return v&&typeof v==='object'?typeof v.__data==='number'?firebase.firestore.Timestamp.fromMillis(v.__data):Array.isArray(v)?v.map(voltar):Object.keys(v).reduce(function(o,k){o[k]=voltar(v[k]);return o;},{}):v;}
  async function copiaTotal(diz){var l=await lista(),r=[];for(var i=0;i<l.length;i++){diz('A copiar '+(i+1)+' de '+l.length+'…');
-   var c=sair(l[i]);delete c.id;delete c.ficha;r.push(c);if(!l[i].ficha||!l[i].ficha.termos){c.dados=null;continue;} /* sem termos aceites o GOD não lê os dados */
+   var c=sair(l[i]);delete c.id;delete c.ficha;r.push(c);if(!l[i].ficha||!l[i].ficha.termos){c.dados=null;continue;} /* sem termos aceites não se leem os dados */
    var s=await iniciar().collection('escolas').doc(l[i].id).collection('dados').get({source:'server'}),o={};s.forEach(function(d){o[d.id]=sair(d.data());});
    c.dados=o;}
   var p={};(await iniciar().collection('publicos').get({source:'server'})).forEach(function(d){p[d.id]=sair(d.data());});
@@ -249,17 +249,25 @@ var CMNuvem=(function(){
  var ENDERECOS=[['Plataforma de gestão','','No computador, no tablet ou no telemóvel. Não é preciso instalar.'],['Leitor de dorsais','leitor.html','Na meta, para registar as chegadas.'],['Validação de fitas','fita.html','Para confirmar as voltas de cada aluno.'],['Leitor de autorizações','consentimentos.html','Para ler as autorizações em papel.'],['Quadro ao vivo','resultados.html','Para o ecrã ou projetor.']];
  function enderecos(){return ENDERECOS.map(function(e){var u=new URL(e[1],enderecoPublico()).href;return {nome:e[0],texto:e[2],url:u,direto:e[1]&&codigo?link(e[1]):u};});}
 
+ /* Cinco cliques seguidos no nome do crédito. Com sessão aberta na gestão não faz nada. */
+ var cliques=[];
+ if(GOD&&!publico)document.addEventListener('click',function(e){var l=e.target.closest&&e.target.closest('.credit-bar .cm-logo,.cmn-credito .cm-logo');if(!l){cliques=[];return;}
+  var t=Date.now();cliques=cliques.filter(function(x){return t-x<4000;});cliques.push(t);if(cliques.length<5)return;cliques=[];if(!ligada)return;
+  if(gestao){if(!logado())window.dispatchEvent(new Event('cm-outra'));return;}
+  var d=document.getElementById('cmn-ecra');if(!d){pedir(true);d=document.getElementById('cmn-ecra');}d.dispatchEvent(new Event('cm-outra'));});
+
  /* Leitores e quadro abertos pelo endereço, sem link: entram uma vez com o utilizador e a palavra-passe da conta. */
  function pedir(podeFechar,aviso){
   if(document.getElementById('cmn-ecra'))return;
   var d=document.createElement('div');d.id='cmn-ecra';d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','cmn-t');
-  d.innerHTML='<form><h2 id="cmn-t">Entrar</h2><p>Use o utilizador e a palavra-passe da conta que criou a prova. Também pode abrir esta página pelo código QR que está na gestão.</p><label for="cmn-u">Utilizador</label><input id="cmn-u" autocomplete="username" autocapitalize="none" spellcheck="false" required><label for="cmn-p">Palavra-passe</label><input id="cmn-p" type="password" autocomplete="current-password" required><p class="cmn-erro" role="alert"></p><button type="submit">Entrar</button>'+(podeFechar?'<button type="button" class="cmn-sec" data-n>Cancelar</button>':'')+(GOD?'<button type="button" class="cmn-sec" data-god>Acesso do criador</button>':'')+'</form>';
+  d.innerHTML='<form><h2 id="cmn-t">Entrar</h2><p>Use o utilizador e a palavra-passe da conta que criou a prova. Também pode abrir esta página pelo código QR que está na gestão.</p><label for="cmn-u">Utilizador</label><input id="cmn-u" autocomplete="username" autocapitalize="none" spellcheck="false" required><label for="cmn-p">Palavra-passe</label><input id="cmn-p" type="password" autocomplete="current-password" required><p class="cmn-erro" role="alert"></p><button type="submit">Entrar</button>'+(podeFechar?'<button type="button" class="cmn-sec" data-n>Cancelar</button>':'')+'</form>'+(GOD?'<div class="cmn-credito"></div>':'');
   document.body.appendChild(d);var f=d.firstChild,er=d.querySelector('.cmn-erro'),b=d.querySelector('button');
   if(podeFechar)d.querySelector('[data-n]').onclick=function(){d.remove();};
-  var g=d.querySelector('[data-god]'),pelo=false;if(g)g.onclick=function(){pelo=!pelo;d.querySelector('h2').textContent=pelo?'Acesso do criador':'Entrar';d.querySelector('p').textContent=pelo?'Use o utilizador e a password do GOD Mode definidos no gerador de chaves.':'Use o utilizador e a palavra-passe da conta que criou a prova.';g.textContent=pelo?'Entrar com uma conta':'Acesso do criador';};
+  var pelo=false,pe=document.querySelector('.credit-bar'),lg=pe&&pe.querySelector('.cm-logo'),cr=d.querySelector('.cmn-credito');if(lg&&cr){cr.textContent='Desenvolvido por';cr.appendChild(lg.cloneNode(true));}
+  d.addEventListener('cm-outra',function(){if(f.dataset.escolha)return;pelo=!pelo;er.textContent='';d.querySelector('p').textContent=pelo?'Escreva o utilizador e a password.':'Use o utilizador e a palavra-passe da conta que criou a prova.';d.querySelector('input').focus();});
   f.onsubmit=function(e){e.preventDefault();if(f.dataset.escolha)return;b.disabled=true;er.textContent='A confirmar…';
    (pelo?entrarGod:entrarLeitor)(d.querySelector('#cmn-u').value,d.querySelector('#cmn-p').value,escolher).then(function(m){b.disabled=false;er.textContent=m;if(!m)location.reload();});};
-  function escolher(l){return new Promise(function(ok){f.dataset.escolha='1';f.innerHTML='<h2 id="cmn-t">Escolha a conta</h2><p>Entrou em GOD Mode. De que conta são as provas?</p><label for="cmn-s">Conta</label><select id="cmn-s"></select><p class="cmn-erro" role="alert"></p><button type="button">Continuar</button>';
+  function escolher(l){return new Promise(function(ok){f.dataset.escolha='1';f.innerHTML='<h2 id="cmn-t">Escolha a conta</h2><p>De que conta são as provas?</p><label for="cmn-s">Conta</label><select id="cmn-s"></select><p class="cmn-erro" role="alert"></p><button type="button">Continuar</button>';
    var s=f.querySelector('select');l.forEach(function(c){var o=document.createElement('option');o.value=c.escola;o.textContent=c.utilizador;s.appendChild(o);});
    f.querySelector('button').onclick=function(){ok(s.value);};s.focus();});}
   if(aviso)er.textContent=aviso;d.querySelector('input').focus();
@@ -294,7 +302,7 @@ var CMNuvem=(function(){
  if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',arrancar,{once:true});else arrancar();
  window.addEventListener('online',function(){if(!pronto)ligar();else enviarLicenca();});
  return {config:CFG,iniciar:iniciar,pronta:pronta,base:base,ref:ref,dono:function(){return resumo;},link:link,online:online,enderecoPublico:enderecoPublico,enderecos:enderecos,ligada:ligada,publico:publico,codigo:function(){return codigo?bonito(codigo):'';},
-  passe:passe,conta:conta,contas:contas,contasNuvem:contasNuvem,rotulo:function(){var c=conta();return !c?'':c.geral?(c.uid===c.eu.uid?' · GOD Mode':' · aberta em GOD Mode'):'';},
+  passe:passe,conta:conta,contas:contas,contasNuvem:contasNuvem,rotulo:function(){var c=conta();return !c?'':c.geral?(c.uid===c.eu.uid?' · todas as contas':' · conta aberta'):'';},
   godGerador:!!GOD,entrarGod:entrarGod,sairGod:sairGod,entrar:entrar,mudarPasse:mudarPasse,guardarLicenca:guardarLicenca,lista:lista,estadoDe:estadoDe,visitar:visitar,copiaTotal:copiaTotal,reporTotal:reporTotal,definirChave:definirChave,passarDados:passarDados,sairDaConta:sairDaConta,teveConta:function(){return !!(ler(KT)||ler(KC));},aceitarTermos:aceitarTermos,termosEmFalta:function(){var c=conta();return !!c&&!c.geral&&c.termosVersao!==undefined&&c.termosVersao!==TERMOS;},fecharSessao:function(){var c=registo();if(c)mudar({eu:Object.assign({},c.eu,{passe:''})});return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(terminar);}};
 })();
 </script><style id="cm-nuvem-estilo">#cmn-ecra{position:fixed;inset:0;z-index:2147483000;background:#0f1c2e;display:flex;overflow:auto;padding:24px 16px;color:#16202e;font:16px/1.5 'Figtree','Segoe UI',Roboto,Arial,sans-serif}
@@ -312,6 +320,8 @@ var CMNuvem=(function(){
 @media print{.cmn-mudar{display:none!important}}
 #cmn-ecra form button:not([type=submit]):not(.cmn-sec){width:auto!important;flex:none!important;min-width:48px;padding:0 12px;margin:0 0 14px;background:#fff;color:#0f7a43;border:1px solid #9fb0bf}
 #cmn-ecra #cmn-p{flex:1 1 auto;width:auto;min-width:0}#cmn-ecra form>button[type=button]:not(.cmn-sec){width:100%!important;background:#0f7a43;color:#fff}
+#cmn-ecra{flex-direction:column;align-items:center}#cmn-ecra .cmn-credito{color:#c5d1e2;font-size:13px;padding-top:16px;flex:none}#cmn-ecra .cm-logo{display:inline-block;vertical-align:middle;line-height:0;padding:12px 10px;touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}#cmn-ecra .cm-logo svg{height:19px;width:auto;display:block}#cmn-ecra .cml-tinta{fill:#F4F1E8}
+#cmn-ecra form{margin:auto auto 0}#cmn-ecra .cmn-credito{margin:0 auto auto}
 </style><link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='12' fill='%231d5fd1'/%3E%3Cpath d='M7 19V5m0 1c4-3 7 3 11 0v8c-4 3-7-3-11 0' fill='none' stroke='%23fff' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E"><script id="cm-carrossel">
 let cmVersaoQuadro=0,cmUltimoTick=0,cmMedidas=null;addEventListener("resize",()=>cmVersaoQuadro++);document.addEventListener("fullscreenchange",()=>cmVersaoQuadro++);
 function cmDeslizar(viewport,track,pos){const i=Math.floor(pos);viewport.scrollLeft=i;track.style.transform="translate3d("+(i-pos).toFixed(3)+"px,0,0)";}
@@ -6254,5 +6264,6 @@ setInterval(()=>{CMTermo.definir((()=>{try{return typeof currentProva!=='undefin
 </script>
 <script>window.addEventListener('DOMContentLoaded',()=>window.addEventListener('cm-nuvem-pronta',()=>ligarSincronizacao()));</script><style id="cm-2027">
 footer.credit-bar .cm-logo{display:inline-block;vertical-align:middle;margin-left:8px;line-height:0}footer.credit-bar .cm-logo svg{height:19px;width:auto;display:block}footer.credit-bar .cml-tinta{fill:#F4F1E8}
+footer.credit-bar .cm-logo{padding:8px 10px;margin:-8px -10px -8px -2px;touch-action:manipulation;-webkit-user-select:none;user-select:none;-webkit-tap-highlight-color:transparent}
 </style></body>
 </html>
