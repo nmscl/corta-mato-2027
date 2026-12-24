@@ -1,19 +1,22 @@
 <!DOCTYPE html>
 <html lang="pt-PT">
 <head><script id="cm-nuvem">
-var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dcF0Q", "authDomain": "corta-mato-2027.firebaseapp.com", "projectId": "corta-mato-2027", "storageBucket": "corta-mato-2027.firebasestorage.app", "messagingSenderId": "871460608748", "appId": "1:871460608748:web:14700f3bcc4950c436a3c9"}, "endereco": "https://nmscl.github.io/corta-mato-2027/", "gestao": false};
+var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dcF0Q", "authDomain": "corta-mato-2027.firebaseapp.com", "projectId": "corta-mato-2027", "storageBucket": "corta-mato-2027.firebasestorage.app", "messagingSenderId": "871460608748", "appId": "1:871460608748:web:14700f3bcc4950c436a3c9"}, "endereco": "https://nmscl.github.io/corta-mato-2027/", "god": {"contas": "https://contas.nunomscl.workers.dev"}, "gestao": false, "termos": "2026-12-24"};
 /* Contas e ligação à base de dados da cópia, iguais nas cinco páginas.
    Cada cliente tem uma conta (utilizador e palavra-passe, Firebase Auth) em contas/<uid>. A conta tem um código de
    20 caracteres; os dados ficam em escolas/<resumo do código>/dados e só abrem a quem tem esse código.
    Gestão: entra com a conta. Leitores e quadro: pelo link com o código, ou com o utilizador e a palavra-passe.
+   GOD pelo gerador (CM_NUVEM.god): a password abre a chave do gerador; com ela faz-se uma prova de uso único que as regras conferem, para um acesso de 2 horas.
+   escolas/<resumo>: {dono, desde, acesso, termos, termosVersao}. «desde» fecha as sessões do dono abertas antes da última
+   mudança de palavra-passe; «acesso» é o segredo que o QR e o link direto levam depois dela; «termos» é a aceitação.
    GOD: contas cujo uid está em gods/<uid> (só se cria na consola do Firebase). Regras em firebase/firestore.rules.
    CM_NUVEM vem de nuvem.json (gerar.py). */
 var CMNuvem=(function(){
- var CFG=CM_NUVEM.firebaseConfig||{},BASE=CM_NUVEM.endereco||'',K='cortaMatoCopiaEscola',KM='cortaMatoCopiaMembro',KC='cortaMatoCopiaConta',KG='cortaMatoCopiaPasseGeral',
+ var CFG=CM_NUVEM.firebaseConfig||{},BASE=CM_NUVEM.endereco||'',K='cortaMatoCopiaEscola',KM='cortaMatoCopiaMembro',KC='cortaMatoCopiaConta',KG='cortaMatoCopiaPasseGeral',KA='cortaMatoCopiaAcesso',KT='cortaMatoCopiaTeveConta',TERMOS=CM_NUVEM.termos||'',
   ALF='23456789ABCDEFGHJKLMNPQRSTUVWXYZ',DOMINIO='@contas.invalid',SESSAO=['cortaMatoCopiaLogado','cortaMatoCopiaUtilizadorAtual','cortaMatoCopiaAuthVersion'];
  var publico=/[?&]partilha=/.test(location.search),gestao=!!CM_NUVEM.gestao,ligada=!!CFG.projectId;
  var historico=window.history; /* o leitor redefine «history» mais à frente */
- var codigo='',resumo='',user=null,pronto=false,app=null,db=null,espera=2000,aGravar='',aEntrar=false;
+ var codigo='',resumo='',acesso='',user=null,pronto=false,app=null,db=null,espera=2000,aGravar='',aEntrar=false;
  function ler(k){try{return localStorage.getItem(k)||'';}catch(e){return '';}}
  function guardar(k,v){try{localStorage.setItem(k,v);}catch(e){}}
  function json(t){try{return JSON.parse(t)||null;}catch(e){return null;}}
@@ -69,16 +72,36 @@ var CMNuvem=(function(){
  function base(){if(!pronta())throw Error(ligada?'A ligar à base de dados…':'Esta cópia ainda não está ligada a uma base de dados.');return iniciar();}
  function dados(b,r,id){return b.collection('escolas').doc(r).collection('dados').doc(id);}
  function ref(b,id){var m=/^resultadosPublicos_([a-f0-9]{64})$/.exec(id);return m?b.collection('publicos').doc(m[1]):dados(b,resumo,id);}
- function membro(c){return doc('membros',user.uid).set({escola:c});}
+ function membro(c,a){return doc('membros',user.uid).set(a?{escola:c,acesso:a}:{escola:c});}
+ /* ficha da conta: quem é o dono, desde quando valem as sessões, segredo dos links e termos aceites */
+ function ficha(d){var x=d.exists?d.data({serverTimestamps:'estimate'}):null;return x?{dono:x.dono,desde:x.desde||0,acesso:x.acesso||'',termos:x.termos?x.termos.toMillis():0,termosVersao:x.termosVersao||''}:null;}
+ function lerFicha(h){return doc('escolas',h).get({source:'server'}).then(ficha);}
+ function agora(){return firebase.firestore.FieldValue.serverTimestamp();}
+ function criarFicha(h,uid,aceitou){var n={dono:uid,desde:0,acesso:''};if(aceitou){n.termos=agora();n.termosVersao=TERMOS;}return doc('escolas',h).set(n).then(function(){return lerFicha(h);});}
+ function aceitarTermos(){var c=conta();if(!c||!user)return Promise.reject({code:'network'});return prazo(doc('escolas',c.id).update({termos:agora(),termosVersao:TERMOS})).then(function(){mudar({termos:Date.now(),termosVersao:TERMOS});});}
+ function horaDaSessao(){return user.getIdTokenResult().then(function(t){return +t.claims.auth_time;});}
+ function fechada(){window.dispatchEvent(new Event('cm-sessao-fechada'));}
+ /* O dono vê logo quando a palavra-passe muda noutro equipamento. */
+ var ouvida='';
+ function ouvirFicha(){var c=conta();if(!c||c.geral||ouvida===c.id)return;ouvida=c.id;
+  doc('escolas',c.id).onSnapshot({includeMetadataChanges:true},function(d){if(d.metadata.hasPendingWrites||aEntrar||!user)return;var f=ficha(d);
+   if(!f){if(!d.metadata.fromCache)criarFicha(c.id,c.uid,false).catch(function(e){console.warn('Ficha da conta:',e.code||e.message);});return;}
+   horaDaSessao().then(function(h){if(aEntrar)return;if(f.desde>h){fechada();return;}var a=conta();if(!a)return;mudar({acesso:f.acesso,termos:f.termos,termosVersao:f.termosVersao});if(acesso!==f.acesso)definir(codigo,f.acesso);
+    window.dispatchEvent(new Event('cm-termos'));}).catch(function(){});
+  },function(e){ouvida='';console.warn('Ficha da conta:',e.code||e.message);});}
  function acabou(){if(pronto)return;pronto=true;espera=2000;window.dispatchEvent(new Event('cm-nuvem-pronta'));}
  function repetir(e){if(e)console.warn('Ligação à base de dados:',e.code||e.message);setTimeout(ligar,espera);espera=Math.min(30000,espera*2);}
  /* Já se ligou antes com este código: abre logo (mesmo sem internet) e confirma em segundo plano. */
  function associar(){
   if(!user||!codigo||!resumo||aEntrar)return;
-  var marca=user.uid+'|'+codigo;if(aGravar===marca)return;aGravar=marca;
+  var marca=user.uid+'|'+codigo+(acesso?'|'+acesso:'');if(aGravar===marca)return;aGravar=marca;
   if(ler(KM+(gestao?'G':''))===marca)acabou();
-  membro(codigo).then(function(){guardar(KM+(gestao?'G':''),marca);acabou();atualizarConta();}).catch(function(e){aGravar='';if(!pronto)repetir(e);});
+  membro(codigo,acesso).then(function(){return gestao?'':confirmarAcesso();}).then(function(r){if(r==='cancelado')return;guardar(KM+(gestao?'G':''),marca);acabou();atualizarConta();ouvirFicha();}).catch(function(e){aGravar='';if(!pronto)repetir(e);});
  }
+ /* Leitores e quadro: o link pode ter sido cancelado por uma mudança de palavra-passe. As leituras por enviar ficam guardadas. */
+ function confirmarAcesso(){return dados(iniciar(),resumo,'estadoGlobal').get({source:'server'}).then(function(){return '';},function(e){if(e.code!=='permission-denied')return Promise.reject(e);
+   try{[K,KA,KM].forEach(function(k){localStorage.removeItem(k);});sessionStorage.removeItem(KG);}catch(x){}var velho=document.getElementById('cmn-ecra');if(velho)velho.remove();pedir(false,'O acesso deste equipamento foi cancelado, porque a palavra-passe da conta mudou. Entre com a palavra-passe nova ou abra o código QR novo.');return 'cancelado';});}
+ if(!gestao&&!publico)setInterval(function(){if(pronto&&codigo&&navigator.onLine!==false&&!document.getElementById('cmn-ecra'))confirmarAcesso().catch(function(){});},300000);
  /* licença ativada noutro equipamento, ou dados passados para esta conta */
  function atualizarConta(){var c=conta();if(!c)return;enviarLicenca();
   doc('contas',c.uid).get({source:'server'}).then(function(d){var n=d.data(),a=conta();if(!n||!a||a.uid!==c.uid)return;
@@ -91,12 +114,52 @@ var CMNuvem=(function(){
   try{iniciar();}catch(e){repetir(e);return;}
   if(!aOuvir){aOuvir=true;app.auth().onAuthStateChanged(function(u){
    if(aEntrar)return;user=u;
-   if(gestao){var c=conta();if(!c)return;if(!u||u.uid!==c.eu.uid){terminar();location.reload();return;}associar();}
+   if(gestao){var c=conta();if(!c)return;if(!u||u.uid!==c.eu.uid){fechada();return;}associar();}
    else if(u&&u.isAnonymous)associar();else anonimo();});}
   else if(!user){if(!gestao)anonimo();}else associar();
  }
  function anonimo(){app.auth().signInAnonymously().catch(repetir);}
- function definir(c){codigo=c;resumo=c?sha(c):'';guardar(K,c);}
+ function definir(c,a){codigo=c;resumo=c?sha(c):'';acesso=a||'';guardar(K,c);guardar(KA,acesso);}
+
+ /* ---- GOD Mode com a password do gerador (cliente do projeto Gestor de Treino, revisto) ---- */
+ var GOD=CM_NUVEM.god&&CM_NUVEM.god.contas?CM_NUVEM.god:null;
+ function hex(b){return Array.from(new Uint8Array(b),function(x){return x.toString(16).padStart(2,'0');}).join('');}
+ function b64(s){return Uint8Array.from(atob(s),function(c){return c.charCodeAt(0);});}
+ async function assinante(util,pw){var S=crypto.subtle,e=new TextEncoder();util=util.trim().toLowerCase();
+  var k=await S.importKey('raw',e.encode(pw.normalize('NFC')),'PBKDF2',false,['deriveBits']);
+  var ph=hex(await S.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:e.encode('NL-CONTA|GOD|'+util),iterations:600000},k,256));
+  var f=await enviarGod(GOD.contas+'/god/entrar',{util:util,ph:ph});if(!f.cofre)throw {code:'god-recusado'};f=f.cofre;
+  try{k=await S.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:b64(f.sal),iterations:600000},await S.importKey('raw',e.encode(pw.normalize('NFKC').trim()),'PBKDF2',false,['deriveKey']),{name:'AES-GCM',length:256},false,['decrypt']);
+   f=JSON.parse(new TextDecoder().decode(await S.decrypt({name:'AES-GCM',iv:b64(f.iv)},k,b64(f.c))));}catch(x){throw {code:'god-recusado'};}
+  return S.importKey('pkcs8',b64(f.ed),'Ed25519',false,['sign']);}
+ async function enviarGod(url,x){var r;try{r=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'text/plain'},body:JSON.stringify(x)});}catch(e){throw {code:'network'};}
+  var j=await r.json().catch(function(){return {};});if(!r.ok||j.erro)throw {code:r.status>=500?'god-servico':'god-recusado'};return j;}
+ /* Provas de uso único, em cadeia: a raiz é uma assinatura da chave do gerador e cada elo é o SHA-256 do anterior.
+    godAtual/cmt guarda o último elo usado; para entrar mostra-se o elo antes desse, que as regras conferem e passam a guardar.
+    Um elo já usado não volta a servir. Cada entrada usa um utilizador anónimo novo, fica em acessosGod/<uid> e vale 2 horas
+    pelo relógio da base de dados. O código que liga o gerador (uma vez) é o último elo da cadeia. */
+ var ELOS=10000;
+ async function autorizarGod(util,pw){exigir();var ed=await assinante(util,pw),l=[hex(await crypto.subtle.sign('Ed25519',ed,new TextEncoder().encode('NL-GOD|CMT|firestore|cadeia-1')))];
+  while(l.length<=ELOS)l.push(sha(l[l.length-1]));
+  await app.auth().setPersistence('session');await app.auth().signOut();user=(await app.auth().signInAnonymously()).user;
+  var a=doc('godAtual','cmt');
+  await db.runTransaction(function(tx){return tx.get(a).then(function(d){var i=d.exists?l.indexOf(d.data().elo):-1;if(i<1)throw {code:'god-ligar',resumo:l[ELOS]};
+   tx.set(a,{elo:l[i-1],uid:user.uid});tx.set(doc('acessosGod',user.uid),{em:agora()});});});
+  return Date.now()+7200000;}
+ /* escolher(contas) devolve o código da conta a abrir; o GOD do gerador não tem provas suas. */
+ function entrarGod(util,pw,escolher,preparar){var antes=registo();aEntrar=true;
+  return Promise.resolve().then(function(){return prazo(autorizarGod(util,pw),40000);}).then(function(ate){return prazo(lista()).then(function(l){if(!l.length)return Promise.reject({code:'god-vazio'});l=l.filter(function(c){return c.ficha&&c.ficha.termos;});if(!l.length)return Promise.reject({code:'god-termos'});return Promise.resolve(escolher(l)).then(function(cod){
+    var c=l.find(function(x){return x.escola===cod;});
+    if(!gestao){sessionStorage.setItem(KG,sha(cod));definir(cod,c.ficha.acesso);return app.auth().signOut().then(function(){return '';});}
+    return Promise.resolve(preparar(antes?'outra':'primeira')).then(function(ok){if(ok===false)return Promise.reject({code:'cancelado'});return visitar(c,{uid:user.uid,utilizador:'GOD Mode',passe:'',gerador:true,ate:ate});}).then(function(){return '';});});});
+  }).catch(function(e){return (app?app.auth().signOut().catch(function(){}).then(function(){return app.auth().setPersistence('local');}).catch(function(){}):Promise.resolve()).then(function(){aEntrar=false;var c=e&&e.code;
+    return c==='god-recusado'?'Utilizador ou password incorretos, ou demasiadas tentativas.':c==='god-ligar'?'A password está certa, mas falta ligar o gerador a esta aplicação. Copie este código e envie-o ao Claude: '+e.resumo:c==='god-servico'?'O servidor do gerador não respondeu. Tente outra vez daqui a pouco.':c==='god-vazio'?'Ainda não há contas.':c==='god-termos'?'Ainda nenhuma conta aceitou os termos de utilização.':c==='cancelado'?'Entrada cancelada.':erro(e);});});}
+ /* Ao sair não fica nada: nem a sessão, nem a conta que estava aberta. */
+ function sairGod(){return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(limparNavegador);}
+ /* Apaga deste navegador tudo o que é da conta. Fica só a marca de que já houve uma. */
+ function limparNavegador(){terminar();try{Object.keys(localStorage).forEach(function(k){if(k!==KT&&/^(cortaMatoCopia|corta_mato_copia_|cmcopia[.:])/.test(k))localStorage.removeItem(k);});}catch(e){}
+  return Promise.race([Promise.all(['cortaMatoCopiaGestao','cortaMatoCopiaQuadro'].map(function(n){return new Promise(function(ok){try{var p=indexedDB.deleteDatabase(n);p.onsuccess=p.onerror=ok;}catch(e){ok();}});})),new Promise(function(ok){setTimeout(ok,2500);})]);}
+ function sairDaConta(){return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(limparNavegador);}
 
  /* ---- criar conta e entrar ---- */
  function nomeConta(t){t=String(t||'').trim().toLowerCase();return /^[a-z0-9][a-z0-9._-]{2,29}$/.test(t)?t:'';}
@@ -127,15 +190,15 @@ var CMNuvem=(function(){
   var antes=registo();aEntrar=true;
   return Promise.resolve().then(function(){exigir();return prazo(criar?app.auth().createUserWithEmailAndPassword(u+DOMINIO,p):app.auth().signInWithEmailAndPassword(u+DOMINIO,p));}).then(function(r){
    user=r.user;var uid=user.uid,dela,geral;
-   return prazo(Promise.all([lerConta(uid),eGeral(uid)]).then(function(v){geral=v[1];
+   var f;return prazo(Promise.all([lerConta(uid),eGeral(uid)]).then(function(v){geral=v[1];
      if(v[0])return v[0];
      var n={utilizador:u,escola:novo(),criada:firebase.firestore.FieldValue.serverTimestamp(),chave:'',marca:''};
      return doc('contas',uid).set(n).then(function(){return lerConta(uid);});
-    }).then(function(c){dela=c;return membro(c.escola);}).then(function(){var h=sha(dela.escola),ps=geral?semResumo():derivar(h,p);
+    }).then(function(c){dela=c;return lerFicha(sha(c.escola));}).then(function(x){return x||criarFicha(sha(dela.escola),uid,criar);}).then(function(x){f=x;return membro(dela.escola,f.acesso);}).then(function(){var h=sha(dela.escola),ps=geral?semResumo():derivar(h,p);
      return alinhar(h,u,ps).then(function(){
       return Promise.resolve(preparar(antes?antes.escola===dela.escola?'mesma':'outra':'primeira',u)).then(function(ok){if(ok===false)return 'cancelado';
-       guardar(KC,JSON.stringify({uid:uid,utilizador:u,escola:dela.escola,id:h,passe:ps,chave:dela.chave||'',marca:dela.marca||'',geral:geral,eu:{uid:uid,utilizador:u,passe:geral?'':derivar('eu|'+u,p)}}));
-       abrirSessao({utilizador:u});return '';});});}),30000);
+       guardar(KC,JSON.stringify({uid:uid,utilizador:u,escola:dela.escola,id:h,passe:ps,chave:dela.chave||'',marca:dela.marca||'',acesso:f.acesso,termos:f.termos,termosVersao:f.termosVersao,geral:geral,eu:{uid:uid,utilizador:u,passe:geral?'':derivar('eu|'+u,p)}}));
+       guardar(KT,'1');abrirSessao({utilizador:u});return '';});});}),30000);
   }).catch(function(e){
    /* sem internet: só entra a última conta usada neste equipamento */
    if(!criar&&semRede(e)&&antes&&antes.eu.utilizador===u&&antes.eu.passe===derivar('eu|'+u,p)){abrirSessao(antes);return '';}
@@ -145,77 +208,85 @@ var CMNuvem=(function(){
  function mudarPasse(atual,nova){var c=registo();if(!c||!user)return Promise.resolve('Sem ligação à internet. Confirme a ligação e tente outra vez.');
   if(nova.length<6)return Promise.resolve('A palavra-passe nova tem de ter pelo menos 6 caracteres.');
   var u=c.eu.utilizador;aEntrar=true;
-  return prazo(app.auth().signInWithEmailAndPassword(u+DOMINIO,atual).then(function(r){user=r.user;return user.updatePassword(nova);})).then(function(){
+  return prazo(app.auth().signInWithEmailAndPassword(u+DOMINIO,atual).then(function(r){user=r.user;return user.updatePassword(nova);}).then(function(){return app.auth().signInWithEmailAndPassword(u+DOMINIO,nova);}).then(function(r){user=r.user;})).then(function(){
    if(c.geral)return '';
    var eu={uid:c.eu.uid,utilizador:u,passe:derivar('eu|'+u,nova)};
-   var ps=derivar(c.id,nova);mudar({eu:eu,passe:ps});return alinhar(c.id,u,ps).then(function(){return '';});
+   var ps=derivar(c.id,nova),a=novo();mudar({eu:eu,passe:ps});
+   /* só valem as sessões abertas a partir desta, e só os links com o segredo novo */
+   return prazo(horaDaSessao().then(function(h){return doc('escolas',c.id).update({desde:h,acesso:a});})).then(function(){mudar({acesso:a});definir(c.escola,a);aGravar='';return membro(c.escola,a);}).then(function(){return alinhar(c.id,u,ps);}).then(function(){return '';},function(e){console.warn('Sessões por fechar:',e.code||e.message);return 'A palavra-passe mudou, mas não foi possível fechar as outras sessões nem cancelar os links antigos. Confirme a internet e mude-a outra vez.';});
   }).catch(function(e){return /wrong|invalid/.test(String(e.code))?'A palavra-passe atual não está certa.':erro(e);}).then(function(m){aEntrar=false;return m;});}
 
  /* ---- GOD: todas as contas ---- */
- function lista(){return iniciar().collection('contas').get({source:'server'}).then(function(s){return s.docs.map(function(d){return Object.assign({uid:d.id},d.data(),{id:sha(d.data().escola)});}).sort(function(a,b){return a.utilizador<b.utilizador?-1:1;});});}
+ function lista(){return Promise.all([iniciar().collection('contas').get({source:'server'}),db.collection('escolas').get({source:'server'})]).then(function(v){var s=v[0],fs={};v[1].forEach(function(d){fs[d.id]=ficha(d);});return s.docs.map(function(d){var h=sha(d.data().escola);return Object.assign({uid:d.id},d.data(),{id:h,ficha:fs[h]||null});}).sort(function(a,b){return a.utilizador<b.utilizador?-1:1;});});}
  function estadoDe(c){return dados(iniciar(),c.id,'estadoGlobal').get({source:'server'}).then(function(d){return d.exists?d.data():null;});}
- function visitar(c){var a=registo();return estadoDe(c).then(function(e){var d=((e&&e.utilizadores)||[]).find(function(x){return x.user===c.utilizador;});
-  return membro(c.escola).then(function(){guardar(KC,JSON.stringify({uid:c.uid,utilizador:c.utilizador,escola:c.escola,id:c.id,passe:c.uid===a.eu.uid?(d?d.pass:a.passe):d?d.pass:'',chave:c.chave||'',marca:c.marca||'',geral:true,eu:a.eu}));abrirSessao(c);});});}
+ function visitar(c,eu){var a=registo();eu=eu||a.eu;if(!c.ficha||!c.ficha.termos)return Promise.reject({code:'sem-termos'});return estadoDe(c).then(function(e){var d=((e&&e.utilizadores)||[]).find(function(x){return x.user===c.utilizador;});
+  return membro(c.escola,c.ficha.acesso).then(function(){guardar(KC,JSON.stringify({acesso:c.ficha.acesso,termos:c.ficha.termos,termosVersao:c.ficha.termosVersao,uid:c.uid,utilizador:c.utilizador,escola:c.escola,id:c.id,passe:d?d.pass:c.uid===eu.uid?a.passe:'',chave:c.chave||'',marca:c.marca||'',geral:true,eu:eu}));abrirSessao(c);});});}
  function sair(v){return v&&typeof v==='object'?typeof v.toMillis==='function'?{__data:v.toMillis()}:Array.isArray(v)?v.map(sair):Object.keys(v).reduce(function(o,k){o[k]=sair(v[k]);return o;},{}):v;}
  function voltar(v){return v&&typeof v==='object'?typeof v.__data==='number'?firebase.firestore.Timestamp.fromMillis(v.__data):Array.isArray(v)?v.map(voltar):Object.keys(v).reduce(function(o,k){o[k]=voltar(v[k]);return o;},{}):v;}
  async function copiaTotal(diz){var l=await lista(),r=[];for(var i=0;i<l.length;i++){diz('A copiar '+(i+1)+' de '+l.length+'…');
+   var c=sair(l[i]);delete c.id;delete c.ficha;r.push(c);if(!l[i].ficha||!l[i].ficha.termos){c.dados=null;continue;} /* sem termos aceites o GOD não lê os dados */
    var s=await iniciar().collection('escolas').doc(l[i].id).collection('dados').get({source:'server'}),o={};s.forEach(function(d){o[d.id]=sair(d.data());});
-   var c=sair(l[i]);delete c.id;c.dados=o;r.push(c);}
+   c.dados=o;}
   var p={};(await iniciar().collection('publicos').get({source:'server'})).forEach(function(d){p[d.id]=sair(d.data());});
   return {tipo:'corta-mato-total',versao:1,criado:new Date().toISOString(),contas:r,publicos:p};}
  async function reporTotal(f,diz){var n=0,i,k;for(i=0;i<f.contas.length;i++){var c=f.contas[i],r=sha(c.escola);diz('A repor '+(i+1)+' de '+f.contas.length+'…');
    await doc('contas',c.uid).set(voltar({utilizador:c.utilizador,escola:c.escola,criada:c.criada||null,chave:c.chave||'',marca:c.marca||''}));
-   var atuais=await iniciar().collection('escolas').doc(r).collection('dados').get({source:'server'});
+   var fi=await lerFicha(r);if(!fi||fi.dono!==c.uid)await doc('escolas',r).set({dono:c.uid,desde:0,acesso:novo()},{merge:true});
+   if(!c.dados)continue;
+   var atuais=fi&&!fi.termos?{docs:[]}:await iniciar().collection('escolas').doc(r).collection('dados').get({source:'server'});
    for(k in c.dados)if(k!=='estadoGlobal')await dados(db,r,k).set(voltar(c.dados[k]));
    if(c.dados.estadoGlobal)await dados(db,r,'estadoGlobal').set(voltar(c.dados.estadoGlobal));
    for(k=0;k<atuais.docs.length;k++)if(!Object.prototype.hasOwnProperty.call(c.dados,atuais.docs[k].id))await atuais.docs[k].ref.delete();n++;}
   for(k in f.publicos||{})await doc('publicos',k).set(voltar(f.publicos[k]));return n;}
  function definirChave(c,k){return doc('contas',c.uid).update({chave:k});}
  /* Cliente que perdeu a palavra-passe: cria uma conta nova e os dados e a licença da antiga passam para ela. */
- function passarDados(de,para){return iniciar().runTransaction(function(tx){var b=doc('contas',para.uid);return tx.get(b).then(function(){tx.update(b,{escola:de.escola,chave:de.chave||'',marca:de.marca||''});tx.delete(doc('contas',de.uid));});});}
+ function passarDados(de,para){return iniciar().runTransaction(function(tx){var b=doc('contas',para.uid);return tx.get(b).then(function(){tx.update(b,{escola:de.escola,chave:de.chave||'',marca:de.marca||''});tx.delete(doc('contas',de.uid));tx.set(doc('escolas',de.id),{dono:para.uid,desde:0,acesso:novo()},{merge:true});});});}
 
  /* ---- endereços ---- */
- function link(caminho){var u=new URL(caminho,BASE||location.href);if(codigo&&ligada)u.hash='escola='+bonito(codigo);return u.href;}
+ function link(caminho){var u=new URL(caminho,BASE||location.href);if(codigo&&ligada)u.hash='escola='+bonito(codigo)+(acesso?'&acesso='+acesso:'');return u.href;}
  function online(){return !!(BASE&&ligada)||(/^https?:$/.test(location.protocol)&&location.hostname!=='appassets.androidplatform.net');}
  function enderecoPublico(){return BASE&&ligada?BASE:location.href.split(/[?#]/)[0];}
  var ENDERECOS=[['Plataforma de gestão','','No computador, no tablet ou no telemóvel. Não é preciso instalar.'],['Leitor de dorsais','leitor.html','Na meta, para registar as chegadas.'],['Validação de fitas','fita.html','Para confirmar as voltas de cada aluno.'],['Leitor de autorizações','consentimentos.html','Para ler as autorizações em papel.'],['Quadro ao vivo','resultados.html','Para o ecrã ou projetor.']];
  function enderecos(){return ENDERECOS.map(function(e){var u=new URL(e[1],enderecoPublico()).href;return {nome:e[0],texto:e[2],url:u,direto:e[1]&&codigo?link(e[1]):u};});}
 
  /* Leitores e quadro abertos pelo endereço, sem link: entram uma vez com o utilizador e a palavra-passe da conta. */
- function pedir(podeFechar){
+ function pedir(podeFechar,aviso){
   if(document.getElementById('cmn-ecra'))return;
   var d=document.createElement('div');d.id='cmn-ecra';d.setAttribute('role','dialog');d.setAttribute('aria-modal','true');d.setAttribute('aria-labelledby','cmn-t');
-  d.innerHTML='<form><h2 id="cmn-t">Entrar</h2><p>Use o utilizador e a palavra-passe da conta que criou a prova. Também pode abrir esta página pelo código QR que está na gestão.</p><label for="cmn-u">Utilizador</label><input id="cmn-u" autocomplete="username" autocapitalize="none" spellcheck="false" required><label for="cmn-p">Palavra-passe</label><input id="cmn-p" type="password" autocomplete="current-password" required><p class="cmn-erro" role="alert"></p><button type="submit">Entrar</button>'+(podeFechar?'<button type="button" class="cmn-sec">Cancelar</button>':'')+'</form>';
+  d.innerHTML='<form><h2 id="cmn-t">Entrar</h2><p>Use o utilizador e a palavra-passe da conta que criou a prova. Também pode abrir esta página pelo código QR que está na gestão.</p><label for="cmn-u">Utilizador</label><input id="cmn-u" autocomplete="username" autocapitalize="none" spellcheck="false" required><label for="cmn-p">Palavra-passe</label><input id="cmn-p" type="password" autocomplete="current-password" required><p class="cmn-erro" role="alert"></p><button type="submit">Entrar</button>'+(podeFechar?'<button type="button" class="cmn-sec" data-n>Cancelar</button>':'')+(GOD?'<button type="button" class="cmn-sec" data-god>Acesso do criador</button>':'')+'</form>';
   document.body.appendChild(d);var f=d.firstChild,er=d.querySelector('.cmn-erro'),b=d.querySelector('button');
-  if(podeFechar)d.querySelector('.cmn-sec').onclick=function(){d.remove();};
+  if(podeFechar)d.querySelector('[data-n]').onclick=function(){d.remove();};
+  var g=d.querySelector('[data-god]'),pelo=false;if(g)g.onclick=function(){pelo=!pelo;d.querySelector('h2').textContent=pelo?'Acesso do criador':'Entrar';d.querySelector('p').textContent=pelo?'Use o utilizador e a password do GOD Mode definidos no gerador de chaves.':'Use o utilizador e a palavra-passe da conta que criou a prova.';g.textContent=pelo?'Entrar com uma conta':'Acesso do criador';};
   f.onsubmit=function(e){e.preventDefault();if(f.dataset.escolha)return;b.disabled=true;er.textContent='A confirmar…';
-   entrarLeitor(d.querySelector('#cmn-u').value,d.querySelector('#cmn-p').value,escolher).then(function(m){b.disabled=false;er.textContent=m;if(!m)location.reload();});};
+   (pelo?entrarGod:entrarLeitor)(d.querySelector('#cmn-u').value,d.querySelector('#cmn-p').value,escolher).then(function(m){b.disabled=false;er.textContent=m;if(!m)location.reload();});};
   function escolher(l){return new Promise(function(ok){f.dataset.escolha='1';f.innerHTML='<h2 id="cmn-t">Escolha a conta</h2><p>Entrou em GOD Mode. De que conta são as provas?</p><label for="cmn-s">Conta</label><select id="cmn-s"></select><p class="cmn-erro" role="alert"></p><button type="button">Continuar</button>';
    var s=f.querySelector('select');l.forEach(function(c){var o=document.createElement('option');o.value=c.escola;o.textContent=c.utilizador;s.appendChild(o);});
    f.querySelector('button').onclick=function(){ok(s.value);};s.focus();});}
-  d.querySelector('input').focus();
+  if(aviso)er.textContent=aviso;d.querySelector('input').focus();
  }
  function entrarLeitor(nome,p,escolher){var u=nomeConta(nome);if(!u)return Promise.resolve('Utilizador ou palavra-passe incorretos.');
   aEntrar=true;
   return Promise.resolve().then(function(){exigir();return prazo(app.auth().signInWithEmailAndPassword(u+DOMINIO,p));}).then(function(r){var uid=r.user.uid;
-   return prazo(eGeral(uid)).then(function(g){if(g)return prazo(lista()).then(escolher).then(function(c){sessionStorage.setItem(KG,sha(c));return c;});
-    sessionStorage.removeItem(KG);return lerConta(uid).then(function(c){return c?c.escola:'';});});
+   return prazo(eGeral(uid)).then(function(g){if(g)return prazo(lista()).then(function(l){l=l.filter(function(x){return x.ficha&&x.ficha.termos;});if(!l.length)return Promise.reject({code:'god-termos'});return Promise.resolve(escolher(l)).then(function(c){c=l.find(function(x){return x.escola===c;});sessionStorage.setItem(KG,c.id);return {escola:c.escola,acesso:c.ficha.acesso};});});
+    sessionStorage.removeItem(KG);return lerConta(uid).then(function(c){return c?lerFicha(sha(c.escola)).then(function(f){return {escola:c.escola,acesso:f?f.acesso:''};}):null;});});
   }).then(function(c){if(!c)return 'Esta conta ainda não tem dados. Entre primeiro na plataforma de gestão.';
-   definir(c);return app.auth().signOut().then(function(){return '';});}).catch(erro).then(function(m){if(m){aEntrar=false;}return m;});}
+   definir(c.escola,c.acesso);return app.auth().signOut().then(function(){return '';});}).catch(erro).then(function(m){if(m){aEntrar=false;}return m;});}
  function arrancar(){
   if(publico||!ligada)return;
   if(gestao){
    var c=conta();if(logado()&&!c){terminar();return;}
-   if(c){definir(c.escola);ligar();}
+   if(c&&c.eu.gerador){var resta=c.eu.ate-Date.now(),fim=function(){window.dispatchEvent(new Event('cm-god-fim'));};if(resta<=0){sairGod().then(function(){location.reload();});return;}setTimeout(fim,Math.min(resta,2147483647));}
+   if(c){definir(c.escola,c.acesso);ligar();}
    /* o quadro e os leitores abertos a partir daqui usam a conta desta janela */
-   window.addEventListener('focus',function(){if(codigo)guardar(K,codigo);});
+   window.addEventListener('focus',function(){if(codigo&&conta()){guardar(K,codigo);guardar(KA,acesso);}});
    window.addEventListener('storage',function(e){if(e.key!==KC||!logado())return;var n=json(e.newValue),v=json(e.oldValue);if(!n||!v||n.escola!==v.escola){terminar();location.reload();}});
    return;
   }
-  var doLink=/[#&]escola=/.test(location.hash)?limpar(location.hash):'';if(/[#&]escola=/.test(location.hash))historico.replaceState(null,'',location.pathname+location.search);
-  codigo=limpar(ler(K));
-  if(doLink&&doLink!==codigo&&(!codigo||confirm('Este link é de outra conta. Quer mudar este equipamento para essa conta? Confirme antes que não há leituras por enviar.')))codigo=doLink;
-  if(codigo){definir(codigo);ligar();}else pedir();
+  var doLink=/[#&]escola=/.test(location.hash)?limpar(location.hash):'',doAcesso=limpar((/[#&]acesso=([^&\s]+)/.exec(location.hash)||[])[1]);if(/[#&]escola=/.test(location.hash))historico.replaceState(null,'',location.pathname+location.search);
+  codigo=limpar(ler(K));acesso=limpar(ler(KA));
+  if(doLink&&doLink===codigo&&doAcesso)acesso=doAcesso;
+  if(doLink&&doLink!==codigo&&(!codigo||confirm('Este link é de outra conta. Quer mudar este equipamento para essa conta? Confirme antes que não há leituras por enviar.'))){codigo=doLink;acesso=doAcesso;}
+  if(codigo){definir(codigo,acesso);ligar();}else pedir();
   var pe=document.querySelector('.credit-bar');if(codigo&&pe&&!/origem=gestao/.test(location.search)){var b=document.createElement('button');b.type='button';b.className='cmn-mudar';b.textContent='Mudar de conta';b.onclick=function(){pedir(true);};pe.parentNode.insertBefore(b,pe);}
  }
  /* antes de tudo: sessão sem conta (versões antigas) não abre a gestão */
@@ -224,7 +295,7 @@ var CMNuvem=(function(){
  window.addEventListener('online',function(){if(!pronto)ligar();else enviarLicenca();});
  return {config:CFG,iniciar:iniciar,pronta:pronta,base:base,ref:ref,dono:function(){return resumo;},link:link,online:online,enderecoPublico:enderecoPublico,enderecos:enderecos,ligada:ligada,publico:publico,codigo:function(){return codigo?bonito(codigo):'';},
   passe:passe,conta:conta,contas:contas,contasNuvem:contasNuvem,rotulo:function(){var c=conta();return !c?'':c.geral?(c.uid===c.eu.uid?' · GOD Mode':' · aberta em GOD Mode'):'';},
-  entrar:entrar,mudarPasse:mudarPasse,guardarLicenca:guardarLicenca,lista:lista,estadoDe:estadoDe,visitar:visitar,copiaTotal:copiaTotal,reporTotal:reporTotal,definirChave:definirChave,passarDados:passarDados,sairDaConta:function(){terminar();}};
+  godGerador:!!GOD,entrarGod:entrarGod,sairGod:sairGod,entrar:entrar,mudarPasse:mudarPasse,guardarLicenca:guardarLicenca,lista:lista,estadoDe:estadoDe,visitar:visitar,copiaTotal:copiaTotal,reporTotal:reporTotal,definirChave:definirChave,passarDados:passarDados,sairDaConta:sairDaConta,teveConta:function(){return !!(ler(KT)||ler(KC));},aceitarTermos:aceitarTermos,termosEmFalta:function(){var c=conta();return !!c&&!c.geral&&c.termosVersao!==undefined&&c.termosVersao!==TERMOS;},fecharSessao:function(){var c=registo();if(c)mudar({eu:Object.assign({},c.eu,{passe:''})});return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(terminar);}};
 })();
 </script><style id="cm-nuvem-estilo">#cmn-ecra{position:fixed;inset:0;z-index:2147483000;background:#0f1c2e;display:flex;overflow:auto;padding:24px 16px;color:#16202e;font:16px/1.5 'Figtree','Segoe UI',Roboto,Arial,sans-serif}
 #cmn-ecra form{background:#fff;border-radius:16px;padding:26px;margin:auto;width:100%;max-width:440px;box-sizing:border-box}
