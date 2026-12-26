@@ -1,5 +1,5 @@
 <!doctype html><html lang="pt-PT"><head><script id="cm-nuvem">
-var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dcF0Q", "authDomain": "corta-mato-2027.firebaseapp.com", "projectId": "corta-mato-2027", "storageBucket": "corta-mato-2027.firebasestorage.app", "messagingSenderId": "871460608748", "appId": "1:871460608748:web:14700f3bcc4950c436a3c9"}, "endereco": "https://nmscl.github.io/corta-mato-2027/", "god": {"contas": "https://contas.nunomscl.workers.dev"}, "gestao": false, "termos": "2026-12-24"};
+var CM_NUVEM={"firebaseConfig": {"apiKey": "AIzaSyA06S4ZWZZAOEPdFzH5ll1_UOt1R5dcF0Q", "authDomain": "corta-mato-2027.firebaseapp.com", "projectId": "corta-mato-2027", "storageBucket": "corta-mato-2027.firebasestorage.app", "messagingSenderId": "871460608748", "appId": "1:871460608748:web:14700f3bcc4950c436a3c9"}, "endereco": "https://nmscl.github.io/corta-mato-2027/", "god": {"contas": "https://contas.nunomscl.workers.dev"}, "gestao": false, "termos": "2026-12-26"};
 /* Contas e ligação à base de dados da cópia, iguais nas cinco páginas.
    Cada cliente tem uma conta (utilizador e palavra-passe, Firebase Auth) em contas/<uid>. A conta tem um código de
    20 caracteres; os dados ficam em escolas/<resumo do código>/dados e só abrem a quem tem esse código.
@@ -130,6 +130,33 @@ var CMNuvem=(function(){
   try{k=await S.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:b64(f.sal),iterations:600000},await S.importKey('raw',e.encode(pw.normalize('NFKC').trim()),'PBKDF2',false,['deriveKey']),{name:'AES-GCM',length:256},false,['decrypt']);
    f=JSON.parse(new TextDecoder().decode(await S.decrypt({name:'AES-GCM',iv:b64(f.iv)},k,b64(f.c))));}catch(x){throw {code:'god-recusado'};}
   return S.importKey('pkcs8',b64(f.ed),'Ed25519',false,['sign']);}
+ /* Palavras-passe das contas: cada equipamento cifra a sua com a chave pública de chaves/publica (ECDH P-256 e AES-GCM).
+    A chave privada está em chaves/privada, fechada com uma assinatura da chave do gerador: sem a password dele ninguém a abre.
+    Só se guarda a palavra-passe de quem aceitou os termos que o dizem (COFRE), e as regras confirmam-no. */
+ var COFRE='2026-12-26',CURVA={name:'ECDH',namedCurve:'P-256'};
+ function em64(b){return btoa(String.fromCharCode.apply(null,new Uint8Array(b)));}
+ async function fecho(ed){var s=await crypto.subtle.sign('Ed25519',ed,new TextEncoder().encode('NL-GOD|CMT|palavras-passe-1'));
+  return crypto.subtle.importKey('raw',await crypto.subtle.digest('SHA-256',s),'AES-GCM',false,['encrypt','decrypt']);}
+ async function abrirPrivada(k,d){return crypto.subtle.importKey('pkcs8',await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(d.iv)},k,b64(d.c)),CURVA,false,['deriveKey']);}
+ /* Na entrada pelo gerador: cria o par de chaves se faltar, ou se a chave do gerador tiver mudado. */
+ async function prepararChaves(ed){var S=crypto.subtle,k=await fecho(ed),v=await Promise.all(['publica','privada'].map(function(i){return doc('chaves',i).get({source:'server'});}));
+  if(v[0].exists&&v[1].exists&&await abrirPrivada(k,v[1].data()).then(function(){return true;},function(){return false;}))return;
+  var par=await S.generateKey(CURVA,true,['deriveKey']),iv=crypto.getRandomValues(new Uint8Array(12)),w=db.batch();
+  w.set(doc('chaves','publica'),{k:em64(await S.exportKey('raw',par.publicKey))});
+  w.set(doc('chaves','privada'),{iv:em64(iv),c:em64(await S.encrypt({name:'AES-GCM',iv:iv},k,await S.exportKey('pkcs8',par.privateKey)))});await w.commit();}
+ async function guardarPasse(uid,p){var S=crypto.subtle,d=await doc('chaves','publica').get({source:'server'});if(!d.exists)return;
+  var par=await S.generateKey(CURVA,true,['deriveKey']),iv=crypto.getRandomValues(new Uint8Array(12)),e=new TextEncoder();
+  var k=await S.deriveKey({name:'ECDH',public:await S.importKey('raw',b64(d.data().k),CURVA,false,[])},par.privateKey,{name:'AES-GCM',length:256},false,['encrypt']);
+  var c=await S.encrypt({name:'AES-GCM',iv:iv,additionalData:e.encode(uid)},k,e.encode(JSON.stringify(p).padEnd(64)));
+  await doc('cofres',uid).set({c:[em64(await S.exportKey('raw',par.publicKey)),em64(iv),em64(c)].join('.'),em:agora()});}
+ /* Nunca impede a entrada: se falhar, fica para a próxima. */
+ function tentarGuardarPasse(uid,p,versao){if(!(versao>=COFRE)||!crypto.subtle)return Promise.resolve();return prazo(guardarPasse(uid,p),8000).catch(function(e){console.warn('Palavra-passe por guardar:',e&&(e.code||e.message));});}
+ function cofres(){return iniciar().collection('cofres').get({source:'server'}).then(function(s){var o={};s.forEach(function(d){var x=d.data();o[d.id]={c:x.c,em:x.em.toMillis()};});return o;});}
+ /* Devolve uma função que decifra. A chave vive só na memória da página. */
+ async function abrirCofres(util,pw){var d,k=await fecho(await assinante(util,pw));d=await prazo(doc('chaves','privada').get({source:'server'}));if(!d.exists)throw {code:'sem-chaves'};
+  try{k=await abrirPrivada(k,d.data());}catch(e){throw {code:'sem-chaves'};}
+  return async function(uid,c){var S=crypto.subtle,v=c.split('.').map(b64),a=await S.deriveKey({name:'ECDH',public:await S.importKey('raw',v[0],CURVA,false,[])},k,{name:'AES-GCM',length:256},false,['decrypt']);
+   return JSON.parse(new TextDecoder().decode(await S.decrypt({name:'AES-GCM',iv:v[1],additionalData:new TextEncoder().encode(uid)},a,v[2])));};}
  async function enviarGod(url,x){var r;try{r=await fetch(url,{method:'POST',cache:'no-store',headers:{'Content-Type':'text/plain'},body:JSON.stringify(x)});}catch(e){throw {code:'network'};}
   var j=await r.json().catch(function(){return {};});if(!r.ok||j.erro)throw {code:r.status>=500?'god-servico':'god-recusado'};return j;}
  /* Provas de uso único, em cadeia: a raiz é uma assinatura da chave do gerador e cada elo é o SHA-256 do anterior.
@@ -143,6 +170,7 @@ var CMNuvem=(function(){
   var a=doc('godAtual','cmt');
   await db.runTransaction(function(tx){return tx.get(a).then(function(d){var i=d.exists?l.indexOf(d.data().elo):-1;if(i<1)throw {code:'god-ligar',resumo:l[ELOS]};
    tx.set(a,{elo:l[i-1],uid:user.uid});tx.set(doc('acessosGod',user.uid),{em:agora()});});});
+  await prepararChaves(ed).catch(function(e){console.warn('Chaves das palavras-passe:',e&&(e.code||e.message));});
   return Date.now()+7200000;}
  /* escolher(contas) devolve o código da conta a abrir; este acesso não tem provas suas. */
  function entrarGod(util,pw,escolher,preparar){var antes=registo();aEntrar=true;
@@ -196,7 +224,7 @@ var CMNuvem=(function(){
      return alinhar(h,u,ps).then(function(){
       return Promise.resolve(preparar(antes?antes.escola===dela.escola?'mesma':'outra':'primeira',u)).then(function(ok){if(ok===false)return 'cancelado';
        guardar(KC,JSON.stringify({uid:uid,utilizador:u,escola:dela.escola,id:h,passe:ps,chave:dela.chave||'',marca:dela.marca||'',acesso:f.acesso,termos:f.termos,termosVersao:f.termosVersao,geral:geral,eu:{uid:uid,utilizador:u,passe:geral?'':derivar('eu|'+u,p)}}));
-       guardar(KT,'1');abrirSessao({utilizador:u});return '';});});}),30000);
+       guardar(KT,'1');abrirSessao({utilizador:u});return geral?'':tentarGuardarPasse(uid,p,f.termosVersao).then(function(){return '';});});});}),30000);
   }).catch(function(e){
    /* sem internet: só entra a última conta usada neste equipamento */
    if(!criar&&semRede(e)&&antes&&antes.eu.utilizador===u&&antes.eu.passe===derivar('eu|'+u,p)){abrirSessao(antes);return '';}
@@ -211,7 +239,7 @@ var CMNuvem=(function(){
    var eu={uid:c.eu.uid,utilizador:u,passe:derivar('eu|'+u,nova)};
    var ps=derivar(c.id,nova),a=novo();mudar({eu:eu,passe:ps});
    /* só valem as sessões abertas a partir desta, e só os links com o segredo novo */
-   return prazo(horaDaSessao().then(function(h){return doc('escolas',c.id).update({desde:h,acesso:a});})).then(function(){mudar({acesso:a});definir(c.escola,a);aGravar='';return membro(c.escola,a);}).then(function(){return alinhar(c.id,u,ps);}).then(function(){return '';},function(e){console.warn('Sessões por fechar:',e.code||e.message);return 'A palavra-passe mudou, mas não foi possível fechar as outras sessões nem cancelar os links antigos. Confirme a internet e mude-a outra vez.';});
+   return prazo(horaDaSessao().then(function(h){return doc('escolas',c.id).update({desde:h,acesso:a});})).then(function(){mudar({acesso:a});definir(c.escola,a);aGravar='';return membro(c.escola,a);}).then(function(){return alinhar(c.id,u,ps);}).then(function(){return tentarGuardarPasse(c.eu.uid,nova,c.termosVersao);}).then(function(){return '';},function(e){console.warn('Sessões por fechar:',e.code||e.message);return 'A palavra-passe mudou, mas não foi possível fechar as outras sessões nem cancelar os links antigos. Confirme a internet e mude-a outra vez.';});
   }).catch(function(e){return /wrong|invalid/.test(String(e.code))?'A palavra-passe atual não está certa.':erro(e);}).then(function(m){aEntrar=false;return m;});}
 
  /* ---- todas as contas ---- */
@@ -238,7 +266,7 @@ var CMNuvem=(function(){
   for(k in f.publicos||{})await doc('publicos',k).set(voltar(f.publicos[k]));return n;}
  function definirChave(c,k){return doc('contas',c.uid).update({chave:k});}
  /* Cliente que perdeu a palavra-passe: cria uma conta nova e os dados e a licença da antiga passam para ela. */
- function passarDados(de,para){return iniciar().runTransaction(function(tx){var b=doc('contas',para.uid);return tx.get(b).then(function(){tx.update(b,{escola:de.escola,chave:de.chave||'',marca:de.marca||''});tx.delete(doc('contas',de.uid));tx.set(doc('escolas',de.id),{dono:para.uid,desde:0,acesso:novo()},{merge:true});});});}
+ function passarDados(de,para){return iniciar().runTransaction(function(tx){var b=doc('contas',para.uid);return tx.get(b).then(function(){tx.update(b,{escola:de.escola,chave:de.chave||'',marca:de.marca||''});tx.delete(doc('contas',de.uid));tx.delete(doc('cofres',de.uid));tx.set(doc('escolas',de.id),{dono:para.uid,desde:0,acesso:novo()},{merge:true});});});}
 
  /* ---- endereços ---- */
  function link(caminho){var u=new URL(caminho,BASE||location.href);if(codigo&&ligada)u.hash='escola='+bonito(codigo)+(acesso?'&acesso='+acesso:'');return u.href;}
@@ -301,7 +329,7 @@ var CMNuvem=(function(){
  window.addEventListener('online',function(){if(!pronto)ligar();else enviarLicenca();});
  return {config:CFG,iniciar:iniciar,pronta:pronta,base:base,ref:ref,dono:function(){return resumo;},link:link,online:online,enderecoPublico:enderecoPublico,enderecos:enderecos,ligada:ligada,publico:publico,codigo:function(){return codigo?bonito(codigo):'';},
   passe:passe,conta:conta,contas:contas,contasNuvem:contasNuvem,rotulo:function(){var c=conta();return !c?'':c.geral?(c.uid===c.eu.uid?' · todas as contas':' · conta aberta'):'';},
-  godGerador:!!GOD,entrarGod:entrarGod,sairGod:sairGod,entrar:entrar,mudarPasse:mudarPasse,guardarLicenca:guardarLicenca,lista:lista,estadoDe:estadoDe,visitar:visitar,copiaTotal:copiaTotal,reporTotal:reporTotal,definirChave:definirChave,passarDados:passarDados,sairDaConta:sairDaConta,teveConta:function(){return !!(ler(KT)||ler(KC));},aceitarTermos:aceitarTermos,termosEmFalta:function(){var c=conta();return !!c&&!c.geral&&c.termosVersao!==undefined&&c.termosVersao!==TERMOS;},fecharSessao:function(){var c=registo();if(c)mudar({eu:Object.assign({},c.eu,{passe:''})});return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(terminar);}};
+  godGerador:!!GOD,entrarGod:entrarGod,sairGod:sairGod,entrar:entrar,mudarPasse:mudarPasse,guardarLicenca:guardarLicenca,lista:lista,estadoDe:estadoDe,visitar:visitar,copiaTotal:copiaTotal,cofres:cofres,abrirCofres:abrirCofres,reporTotal:reporTotal,definirChave:definirChave,passarDados:passarDados,sairDaConta:sairDaConta,teveConta:function(){return !!(ler(KT)||ler(KC));},aceitarTermos:aceitarTermos,termosEmFalta:function(){var c=conta();return !!c&&!c.geral&&c.termosVersao!==undefined&&c.termosVersao!==TERMOS;},fecharSessao:function(){var c=registo();if(c)mudar({eu:Object.assign({},c.eu,{passe:''})});return (app?app.auth().signOut().catch(function(){}):Promise.resolve()).then(terminar);}};
 })();
 </script><style id="cm-nuvem-estilo">#cmn-ecra{position:fixed;inset:0;z-index:2147483000;background:#0f1c2e;display:flex;overflow:auto;padding:24px 16px;color:#16202e;font:16px/1.5 'Figtree','Segoe UI',Roboto,Arial,sans-serif}
 #cmn-ecra form{background:#fff;border-radius:16px;padding:26px;margin:auto;width:100%;max-width:440px;box-sizing:border-box}
